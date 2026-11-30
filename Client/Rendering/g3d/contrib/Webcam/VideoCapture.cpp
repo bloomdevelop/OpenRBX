@@ -1,8 +1,6 @@
 #include "VideoCapture.h"
 #include "stdafx.h"
 
-#include <pdh.h>
-
 void exceptionAssert(bool expr, const std::string& message) {
     if (! expr) {
         throw message;
