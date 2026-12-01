@@ -23,6 +23,8 @@ class VisualEngine;
 class RbxSky
 {
 public:
+	static constexpr float SKYBOX_DISTANCE = 2700.0f;
+
 	RbxSky(SceneManager* sceneManager, const String& folder, bool celestialBodies);
 	virtual ~RbxSky();
 
@@ -30,6 +32,7 @@ public:
 	void updateSun(VisualEngine* engine, const G3D::LightingParameters& parameters);
 	void update(VisualEngine* engine, const G3D::LightingParameters& parameters);
 	void updateRenderQueue(Camera* cam, RenderQueue* queue, uint8 queueGroupId);
+	void setSunAngularSize(float degrees);
 
 private:
 	TexturePtr m_sunTexture;

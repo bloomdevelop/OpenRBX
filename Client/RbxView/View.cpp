@@ -12,6 +12,7 @@
 #include "v8datamodel/Decal.h"
 #include "v8datamodel/Lighting.h"
 #include "v8datamodel/PartInstance.h"
+#include "v8datamodel/ProceduralSky.h"
 #include "v8datamodel/Sky.h"
 #include "v8datamodel/Workspace.h"
 
@@ -104,7 +105,13 @@ void View::updateLighting()
 		}
 		else if (sky.isNull()) {
 			try {
-				sky = Sky::getG3DSky(lighting->sky.get());
+				if (RBX::ProceduralSky* proceduralSky =
+						dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
+					sky = proceduralSky->getG3DSky();
+				}
+				else {
+					sky = Sky::getG3DSky(lighting->sky.get());
+				}
 			}
 			catch (const G3D::GImage::Error& e) {
 				StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box. %s", e.reason.c_str());

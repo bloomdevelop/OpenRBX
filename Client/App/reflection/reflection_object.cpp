@@ -66,6 +66,7 @@ static const char* const registrationOrder[] = {
 	"Camera",
 	"Lighting",
 	"Sky",
+	"ProceduralSky",
 	"BackpackItem",
 	"HopperBin",
 	"Tool",

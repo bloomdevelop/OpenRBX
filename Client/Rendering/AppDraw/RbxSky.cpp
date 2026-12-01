@@ -23,6 +23,7 @@
 #include <OgreTextureUnitState.h>
 #include <OgreViewport.h>
 #include <algorithm>
+#include <cmath>
 
 namespace Ogre {
 
@@ -87,6 +88,19 @@ void RbxSky::updateSun(VisualEngine* engine, const G3D::LightingParameters& para
 	else {
 		m_sunRaysVisible = false;
 	}
+}
+
+void RbxSky::setSunAngularSize(float degrees)
+{
+	if (!m_sun || !m_sunRays || !std::isfinite(degrees)) {
+		return;
+	}
+
+	const float clamped = std::clamp(degrees, 0.0f, 179.0f);
+	const float worldSize =
+		2.0f * SKYBOX_DISTANCE * std::tan(clamped * static_cast<float>(G3D::pi()) / 360.0f);
+	m_sun->setDefaultDimensions(worldSize, worldSize);
+	m_sunRays->setDefaultDimensions(worldSize, worldSize);
 }
 
 void RbxSky::update(VisualEngine* engine, const G3D::LightingParameters& parameters)

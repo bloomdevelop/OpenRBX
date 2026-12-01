@@ -194,6 +194,11 @@ static void assignLuaValue(RBX::Reflection::Property p, lua_State* L, int index)
 		return;
 	}
 
+	if (p.getDescriptor().type == RBX::Reflection::Type::singleton<double>()) {
+		p.setValue<double>(lua_tonumber(L, index));
+		return;
+	}
+
 	if (p.getDescriptor().type == RBX::Reflection::Type::singleton<std::string>()) {
 		p.setValue<std::string>(lua_tostring(L, index));
 		return;

@@ -2,6 +2,7 @@
 
 #include "util/RunStateOwner.h"
 #include "util/Utilities.h"
+#include "v8datamodel/ProceduralSky.h"
 #include "v8datamodel/Sky.h"
 
 #include <G3D/format.h>
@@ -33,6 +34,10 @@ static RBX::Reflection::PropDescriptor<RBX::Lighting, G3D::Color3> desc_ClearCol
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, std::string> prop_Time(
 	"TimeOfDay", "Data", &RBX::Lighting::getTimeStr, &RBX::Lighting::setTimeStr
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, double> prop_ClockTime(
+	"ClockTime", "Data", &RBX::Lighting::getClockTime, &RBX::Lighting::setClockTime
 );
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, float> prop_GeographicLatitude(
@@ -102,6 +107,16 @@ double Lighting::getMinutesAfterMidnight()
 	return std::chrono::duration_cast<std::chrono::milliseconds>(timeOfDay).count() / 60000.0;
 }
 
+double Lighting::getClockTime() const
+{
+	return static_cast<double>(timeOfDay.count()) / 3600.0;
+}
+
+void Lighting::setClockTime(double value)
+{
+	setTime(std::chrono::round<std::chrono::seconds>(std::chrono::duration<double>(value * 3600.0)));
+}
+
 std::string Lighting::getTimeStr() const
 {
 	const long long total = std::chrono::abs(timeOfDay).count();
@@ -151,19 +166,76 @@ void Lighting::setAmbientBottom(G3D::Color3 value)
 	}
 }
 
+void Lighting::refreshSky()
+{
+	refreshSky(nullptr);
+}
+
+void Lighting::refreshSky(const Instance* ignoreChild)
+{
+	ProceduralSky* proceduralSky = nullptr;
+	Sky* plainSky = nullptr;
+
+	for_eachChild([&](Instance* child) {
+		if (child == ignoreChild) {
+			return;
+		}
+
+		if (ProceduralSky* candidate = dynamic_cast<ProceduralSky*>(child)) {
+			if (!proceduralSky) {
+				proceduralSky = candidate;
+			}
+		}
+		else if (Sky* candidate = dynamic_cast<Sky*>(child)) {
+			if (!plainSky) {
+				plainSky = candidate;
+			}
+		}
+	});
+
+	if (proceduralSky) {
+		sky = shared_from(proceduralSky);
+	}
+	else if (plainSky) {
+		sky = shared_from(plainSky);
+	}
+	else {
+		sky.reset();
+	}
+}
+
 void Lighting::onChildRemoving(Instance* child)
 {
-	if (sky.get() == child) {
-		sky.reset();
-		fireLightingChanged(true);
+	if (dynamic_cast<Sky*>(child)) {
+		const std::shared_ptr<Sky> previousSky = sky;
+
+		// The child is still in our list here, so select a fallback without it.
+		refreshSky(child);
+
+		if (sky != previousSky) {
+			fireLightingChanged(true);
+		}
 	}
 }
 
 void Lighting::onChildAdded(Instance* child)
 {
-	if (Sky* s = dynamic_cast<Sky*>(child)) {
-		sky = shared_from(s);
+	if (dynamic_cast<Sky*>(child)) {
+		refreshSky();
 		fireLightingChanged(true);
+	}
+}
+
+void Lighting::onChildRemoved(Instance* child)
+{
+	if (dynamic_cast<Sky*>(child)) {
+		const std::shared_ptr<Sky> previousSky = sky;
+
+		refreshSky();
+
+		if (sky != previousSky) {
+			fireLightingChanged(true);
+		}
 	}
 }
 
@@ -185,6 +257,7 @@ void Lighting::setTime(std::chrono::seconds value)
 
 		skyParameters.setTime(seconds);
 		raisePropertyChanged(prop_Time);
+		raisePropertyChanged(prop_ClockTime);
 		fireLightingChanged(false);
 	}
 }

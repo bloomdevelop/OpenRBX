@@ -292,6 +292,7 @@ set(OPENRBX_APP_SOURCES
   Client/App/v8datamodel/Surface.cpp
   Client/App/v8datamodel/Surfaces.cpp
   Client/App/v8datamodel/Sky.cpp
+  Client/App/v8datamodel/ProceduralSky.cpp
   Client/App/v8datamodel/Teams.cpp
   Client/App/v8datamodel/TimerService.cpp
   Client/App/v8datamodel/ToolMouseCommand.cpp

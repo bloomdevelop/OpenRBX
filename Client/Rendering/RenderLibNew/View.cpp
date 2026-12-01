@@ -16,6 +16,7 @@
 #include "v8datamodel/Decal.h"
 #include "v8datamodel/Lighting.h"
 #include "v8datamodel/PartInstance.h"
+#include "v8datamodel/ProceduralSky.h"
 #include "v8datamodel/Sky.h"
 #include "v8datamodel/Workspace.h"
 
@@ -23,12 +24,18 @@
 #include <GLG3D/TextureManager.h>
 #include <OgreDataStream.h>
 #include <OgreException.h>
+#include <OgreHardwarePixelBuffer.h>
+#include <OgreImage.h>
 #include <OgreLogManager.h>
 #include <OgreMaterialManager.h>
+#include <OgrePixelFormat.h>
 #include <OgreResourceGroupManager.h>
 #include <OgreStringConverter.h>
+#include <OgreTextureManager.h>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -233,11 +240,15 @@ void View::loadSkyBox(void* rd)
 		engine->m_sceneManager->setSkyBox(
 			true,
 			"rbxskybox",
-			2700.0f,
+			Ogre::RbxSky::SKYBOX_DISTANCE,
 			true,
 			Ogre::Quaternion::IDENTITY,
 			Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
 		);
+
+		if (!sceneManager->m_sky.isNull()) {
+			sceneManager->m_sky->setSunAngularSize(21.0f);
+		}
 	}
 	catch (Ogre::Exception& e) {
 		Ogre::LogManager::getSingleton().logMessage(std::string("RBX error in skybox: ") + e.what());
@@ -251,6 +262,109 @@ void View::loadSkyBox(void* rd)
 			std::rename(moved[i].c_str(), files[i].c_str());
 #endif
 		}
+	}
+}
+
+void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky)
+{
+	Ogre::VisualEngine* engine = static_cast<Ogre::VisualEngine*>(rd);
+	const int size = RBX::ProceduralSky::DEFAULT_FACE_SIZE;
+	const size_t faceBytes = static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size));
+
+	// RbxSceneManager's skybox frames are front, back, left, right, up, down.
+	static const char* const faceNames[RBX::ProceduralSky::FACE_COUNT] = {
+		"rbxproceduralsky_front",
+		"rbxproceduralsky_back",
+		"rbxproceduralsky_left",
+		"rbxproceduralsky_right",
+		"rbxproceduralsky_up",
+		"rbxproceduralsky_down",
+	};
+
+	std::vector<G3D::uint8> pixels(
+		static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size)) * RBX::ProceduralSky::FACE_COUNT
+	);
+	proceduralSky->renderFaces(pixels.data(), size);
+
+	try {
+		for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; face++) {
+			Ogre::TexturePtr texture;
+			if (Ogre::TextureManager::getSingleton().resourceExists(faceNames[face])) {
+				texture = Ogre::TextureManager::getSingleton().getByName(faceNames[face]);
+			}
+			else {
+				texture = Ogre::TextureManager::getSingleton().createManual(
+					faceNames[face],
+					"General",
+					Ogre::TEX_TYPE_2D,
+					size,
+					size,
+					0,
+					Ogre::PF_BYTE_RGB,
+					Ogre::TU_DYNAMIC_WRITE_ONLY
+				);
+			}
+
+			Ogre::HardwarePixelBufferSharedPtr buffer = texture->getBuffer(0, 0);
+			const Ogre::PixelBox& box = buffer->lock(
+				Ogre::Image::Box(0, 0, size, size), Ogre::HardwareBuffer::HBL_DISCARD
+			);
+
+			G3D::uint8* source = pixels.data() + faceBytes * face;
+			const Ogre::PixelBox sourceBox(
+				Ogre::Image::Box(0, 0, size, size), Ogre::PF_BYTE_RGB, source
+			);
+
+			try {
+				Ogre::PixelUtil::bulkPixelConversion(sourceBox, box);
+			}
+			catch (...) {
+				buffer->unlock();
+				throw;
+			}
+
+			buffer->unlock();
+		}
+
+		char script[0x800];
+		snprintf(
+			script,
+			sizeof(script),
+			skyBoxMaterialScript,
+			"rbxproceduralsky",
+			faceNames[RBX::ProceduralSky::FACE_FRONT],
+			faceNames[RBX::ProceduralSky::FACE_BACK],
+			faceNames[RBX::ProceduralSky::FACE_LEFT],
+			faceNames[RBX::ProceduralSky::FACE_RIGHT],
+			faceNames[RBX::ProceduralSky::FACE_UP],
+			faceNames[RBX::ProceduralSky::FACE_DOWN]
+		);
+
+		Ogre::DataStreamPtr stream(new Ogre::MemoryDataStream(script, strlen(script) + 1));
+		if (Ogre::MaterialManager::getSingleton().resourceExists("rbxproceduralsky")) {
+			Ogre::MaterialManager::getSingleton().remove("rbxproceduralsky");
+		}
+		Ogre::MaterialManager::getSingleton().parseScript(stream, "General");
+
+		Ogre::RbxSceneManager* sceneManager = static_cast<Ogre::RbxSceneManager*>(engine->m_sceneManager);
+		sceneManager->m_skyFolder = RBX::Sky::assetFolder();
+		engine->m_sceneManager->setSkyBox(
+			true,
+			"rbxproceduralsky",
+			Ogre::RbxSky::SKYBOX_DISTANCE,
+			true,
+			Ogre::Quaternion::IDENTITY,
+			Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
+		);
+
+		if (!sceneManager->m_sky.isNull()) {
+			sceneManager->m_sky->setSunAngularSize(proceduralSky->sunSize * 750.0f);
+		}
+	}
+	catch (Ogre::Exception& e) {
+		Ogre::LogManager::getSingleton().logMessage(
+			std::string("RBX error in procedural skybox: ") + e.what()
+		);
 	}
 }
 
@@ -269,6 +383,12 @@ void View::updateLighting(void* rd)
 				Ogre::Quaternion::IDENTITY,
 				Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
 			);
+		}
+		else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
+			if (!m_skyBoxValid) {
+				loadProceduralSkyBox(rd, proceduralSky);
+				m_skyBoxValid = true;
+			}
 		}
 		else if (!m_skyBoxValid) {
 			try {

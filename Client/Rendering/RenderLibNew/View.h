@@ -16,6 +16,7 @@ namespace RBX {
 
 class DataModel;
 class Instance;
+class ProceduralSky;
 
 namespace RenderNew {
 class Model;
@@ -62,6 +63,7 @@ private:
 	void invalidateLighting(bool updateSkybox) override;
 
 	void loadSkyBox(void* rd);
+	void loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky);
 	void updateLighting(void* rd);
 };
 

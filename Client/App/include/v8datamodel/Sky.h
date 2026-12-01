@@ -6,6 +6,7 @@
 #include "v8tree/Instance.h"
 
 #include <GLG3D/Sky.h>
+#include <string>
 
 namespace RBX {
 
@@ -25,6 +26,7 @@ public:
 
 	Sky();
 
+	static std::string assetFolder();
 	static G3D::SkyRef getG3DSky(Sky* sky);
 
 	TextureId skyUp;

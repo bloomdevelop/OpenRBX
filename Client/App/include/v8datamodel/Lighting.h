@@ -55,6 +55,8 @@ public:
 
 	std::string getTimeStr() const;
 	void setTimeStr(const std::string& value);
+	double getClockTime() const;
+	void setClockTime(double value);
 	void setTime(std::chrono::seconds value);
 	double getGameTime() const;
 	double getMinutesAfterMidnight();
@@ -75,10 +77,13 @@ public:
 protected:
 	void onChildAdded(Instance* child) override;
 	void onChildRemoving(Instance* child) override;
+	void onChildRemoved(Instance* child) override;
 	void onChildChanged(Instance* instance, const PropertyChanged& event) override;
 	bool askAddChild(const Instance* instance) const override;
 
 private:
+	void refreshSky();
+	void refreshSky(const Instance* ignoreChild);
 	void fireLightingChanged(bool skyChanged);
 };
 
