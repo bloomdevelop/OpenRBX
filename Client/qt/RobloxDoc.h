@@ -76,6 +76,7 @@ public:
 
 	bool executeScriptFile(std::string fileName);
 	void promptExecuteScript();
+	void startLocalPlay();
 
 private:
 	void createWorkspace();
@@ -96,6 +97,7 @@ private:
 	void pause();
 	void reset();
 	void run();
+	void createLocalPlayer();
 	void collectGarbage();
 
 	void updateUndo(CommandState& state);

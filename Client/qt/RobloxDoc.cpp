@@ -142,6 +142,9 @@ void CRobloxDoc::setTitle(const QString& title)
 QString CRobloxDoc::saveTestCopy(CRobloxDoc* doc, const char* name)
 {
 	QString path = QString::fromStdString(RBX::FileSystem::getUserAppDataDirectory(true, "Test"));
+	if (path.isEmpty()) {
+		throw std::runtime_error("Unable to create the test place directory");
+	}
 #ifdef _WIN32
 	char shortPath[MAX_PATH];
 	if (GetShortPathNameA(path.toLocal8Bit().constData(), shortPath, MAX_PATH)) {
@@ -169,6 +172,9 @@ static void launchClient(const QString& file, const QString& arguments)
 	folder = QString::fromLocal8Bit(path);
 #else
 	folder = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+	if (folder.isEmpty() || !QDir(folder).exists()) {
+		folder = QCoreApplication::applicationDirPath();
+	}
 #endif
 
 	QStringList parameters;
@@ -178,14 +184,14 @@ static void launchClient(const QString& file, const QString& arguments)
 	parameters.append(QProcess::splitCommand(arguments));
 
 	if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), parameters, folder)) {
-		throw std::runtime_error("ShellExecute failed");
+		throw std::runtime_error("Failed to launch Roblox");
 	}
 }
 
 void CRobloxDoc::testSolo()
 {
 	try {
-		launchClient(saveTestCopy(this, "Visit"), " -script " + CRobloxApp::baseUrl() + "/game/visit.ashx");
+		launchClient(saveTestCopy(this, "Visit"), " -play");
 	}
 	catch (std::exception& e) {
 		SystemMessageBox::warning(theApp.mainFrame(), Resources::string(appTitleStringId), e.what());
@@ -195,8 +201,7 @@ void CRobloxDoc::testSolo()
 void CRobloxDoc::testOnePlayer()
 {
 	try {
-		launchClient(saveTestCopy(this, "Server"), " -script " + CRobloxApp::baseUrl() + "/game/gameserver.ashx");
-		launchClient(QString(), " -script " + CRobloxApp::baseUrl() + "/game/join.ashx");
+		launchClient(saveTestCopy(this, "Server"), " -play");
 	}
 	catch (std::exception& e) {
 		SystemMessageBox::warning(theApp.mainFrame(), Resources::string(appTitleStringId), e.what());
@@ -206,6 +211,10 @@ void CRobloxDoc::testOnePlayer()
 void CRobloxDoc::testTwoPlayers()
 {
 	try {
+		if (CRobloxApp::baseUrl().isEmpty()) {
+			throw std::runtime_error("Two-player playtesting requires a BaseUrl in AppSettings.xml");
+		}
+
 		launchClient(saveTestCopy(this, "Server"), " -script " + CRobloxApp::baseUrl() + "/game/gameserver.ashx");
 		launchClient(QString(), " -script " + CRobloxApp::baseUrl() + "/game/join.ashx");
 		launchClient(QString(), " -script " + CRobloxApp::baseUrl() + "/game/join.ashx?UserID=0&port=4344");
@@ -213,6 +222,33 @@ void CRobloxDoc::testTwoPlayers()
 	catch (std::exception& e) {
 		SystemMessageBox::warning(theApp.mainFrame(), Resources::string(appTitleStringId), e.what());
 	}
+}
+
+void CRobloxDoc::createLocalPlayer()
+{
+	static const char* createLocalPlayerScript =
+		"local players = game:GetService(\"Players\")\n"
+		"local player = players.LocalPlayer\n"
+		"if not player then\n"
+		"    player = players:CreateLocalPlayer(0)\n"
+		"end\n"
+		"if not player.Character then\n"
+		"    player:LoadCharacter()\n"
+		"end\n";
+
+	RBX::DataModel::Lock lock(dataModel());
+	std::vector<RBX::Reflection::Value> arguments;
+	dataModel()->create<RBX::ScriptContext>()->executeInNewThread(
+		RBX::Security::LocalGUI, createLocalPlayerScript, "CreateLocalPlayer", arguments
+	);
+}
+
+void CRobloxDoc::startLocalPlay()
+{
+	createLocalPlayer();
+
+	RBX::DataModel::Lock lock(dataModel());
+	dataModel()->create<RBX::RunService>()->run();
 }
 
 RBX::VerbContainer* CRobloxDoc::verbContainer()
@@ -764,6 +800,7 @@ void CRobloxDoc::reset()
 		dataModel()->clearContents();
 		SerializerV2::load(m_resetState.get(), dataModel().get());
 		dataModel()->getWorkspace()->joinAllHack();
+		dataModel()->getWorkspace()->setDefaultMouseCommand();
 		m_resetState.reset();
 	}
 }
@@ -776,6 +813,7 @@ void CRobloxDoc::run()
 		dataModel()->writeChildren(m_resetState.get());
 	}
 
+	createLocalPlayer();
 	RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->run();
 }
 

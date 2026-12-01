@@ -51,6 +51,7 @@ public:
 	bool runAutomated = false;
 	bool browser = false;
 	bool no3D = false;
+	bool play = false;
 	std::vector<std::string> scripts;
 
 private:
@@ -104,6 +105,7 @@ private:
 	void loadRecentFileList(int size);
 	void openRecentFile(unsigned index);
 	bool processShellCommand(const CRobloxCommandLineInfo& commandLine);
+	bool startPlayTest();
 	bool executeScript(const std::string& script);
 	void reportCrashes();
 	void idle();

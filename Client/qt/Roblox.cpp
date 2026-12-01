@@ -437,6 +437,9 @@ void CRobloxCommandLineInfo::parseParam(const char* param, bool flag)
 	if (is("No3D")) {
 		no3D = true;
 	}
+	else if (is("Play")) {
+		play = true;
+	}
 	else if (is("Browser")) {
 		browser = true;
 	}
@@ -563,6 +566,21 @@ bool CRobloxApp::executeScripts(const std::vector<std::string>& scripts)
 	return std::all_of(scripts.begin(), scripts.end(), [this](const std::string& script) {
 		return executeScript(script);
 	});
+}
+
+bool CRobloxApp::startPlayTest()
+{
+	std::vector<Document*> documents = m_documentManager->playTemplate->documents();
+	if (documents.empty()) {
+		return false;
+	}
+
+	if (m_mainFrame) {
+		m_mainFrame->enterGameLayout();
+	}
+
+	static_cast<CRobloxDoc*>(documents.back())->startLocalPlay();
+	return true;
 }
 
 void CRobloxApp::loadRecentFileList(int size)
@@ -875,7 +893,10 @@ bool CRobloxApp::initInstance(int argc, char** argv)
 		}
 
 		if (commandLine.shellCommand == CRobloxCommandLineInfo::FileOpen) {
-			return processShellCommand(commandLine) && executeScripts(commandLine.scripts);
+			if (!processShellCommand(commandLine) || !executeScripts(commandLine.scripts)) {
+				return false;
+			}
+			return commandLine.play ? startPlayTest() : true;
 		}
 
 		return processShellCommand(commandLine);
