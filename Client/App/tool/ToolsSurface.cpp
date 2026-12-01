@@ -285,6 +285,9 @@ void ModelTool::onMouseHover(const UIEvent& uiEvent)
 	if (part) {
 		m_model = shared_from(Workspace::findTopInstance(part));
 	}
+	else {
+		m_model.reset();
+	}
 }
 
 void AnchorTool::onMouseHover(const UIEvent& uiEvent)
@@ -305,6 +308,10 @@ void AnchorTool::onMouseHover(const UIEvent& uiEvent)
 
 MouseCommand* AnchorTool::onMouseDown(const UIEvent& uiEvent)
 {
+	// Hover state can be stale or missing when the click arrives before a move event
+	// (notably after switching tools), so resolve the target from the click position.
+	onMouseHover(uiEvent);
+
 	if (m_model && !PartInstance::getLocked(m_model.get())) {
 		bool anchored = findUnanchoredPart(m_model.get()) != nullptr;
 		setAnchoredRecursive(m_model.get(), anchored);
@@ -315,6 +322,8 @@ MouseCommand* AnchorTool::onMouseDown(const UIEvent& uiEvent)
 
 MouseCommand* LockTool::onMouseDown(const UIEvent& uiEvent)
 {
+	onMouseHover(uiEvent);
+
 	if (m_model) {
 		bool locked = PartInstance::getLocked(m_model.get());
 		PartInstance::setLocked(m_model.get(), !locked);
