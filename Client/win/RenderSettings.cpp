@@ -139,6 +139,7 @@ RBX::Reflection::EnumDesc<CRenderSettings::GraphicsMode>::EnumDesc()
 	addPair(CRenderSettings::c_graphicsModeDirect3D, "Direct3D experimental");
 #endif
 	addPair(CRenderSettings::c_graphicsModeOpenGL, "OpenGL experimental");
+	addPair(CRenderSettings::c_graphicsModeOpenGLNew, "OpenGL (new renderer)");
 	addPair(CRenderSettings::c_graphicsModeNoGraphics, "No Graphics");
 }
 
@@ -271,6 +272,10 @@ void CRenderSettings::setAggregateSize(int value)
 
 void CRenderSettings::setGraphicsMode(GraphicsMode value)
 {
+	// Persisted values are read as raw ints, so reject anything not in the enum description.
+	if (!RBX::Reflection::EnumDesc<GraphicsMode>::singleton().isValue(static_cast<int>(value))) {
+		value = c_graphicsModeAutomatic;
+	}
 	if (value != m_graphicsMode) {
 		m_graphicsMode = value;
 		raisePropertyChanged(prop_graphicsMode);

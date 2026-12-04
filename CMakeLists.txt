@@ -435,6 +435,7 @@ set(OPENRBX_RENDERLIB_SOURCES
   Client/Rendering/RenderLib/TextureProxy.cpp
 )
 set(OPENRBX_APPDRAW_RBXGFX_SOURCES
+  Client/Rendering/AppDraw/AdornGL.cpp
   Client/Rendering/AppDraw/AdornRbxGfx.cpp
 )
 set(OPENRBX_APPDRAW_CLIENT_SOURCES
@@ -459,6 +460,12 @@ set(OPENRBX_APPDRAW_SOURCES
   Client/Rendering/AppDraw/Textures.cpp
 )
 
+set(OPENRBX_GRAPHICS_SOURCES
+  Client/Rendering/Graphics/GLContext.cpp
+  Client/Rendering/Graphics/GLFunctions.cpp
+  Client/Rendering/Graphics/GLRenderer.cpp
+)
+
 set(OPENRBX_ENGINE_INCLUDE_DIRS
   "${PROJECT_SOURCE_DIR}/Client/App/include"
   "${PROJECT_SOURCE_DIR}/Client/Network/include"
@@ -466,6 +473,7 @@ set(OPENRBX_ENGINE_INCLUDE_DIRS
   "${PROJECT_SOURCE_DIR}/Client/RbxViewBase"
   "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLib/include"
   "${PROJECT_SOURCE_DIR}/Client/Rendering/AppDraw/include"
+  "${PROJECT_SOURCE_DIR}/Client/Rendering/Graphics/include"
   "${PROJECT_SOURCE_DIR}/Client/RbxGraphics/include"
   "${PROJECT_SOURCE_DIR}/Client/Network/raknet30/Source"
 )
@@ -589,6 +597,15 @@ add_engine_library(renderlib
   SOURCES ${OPENRBX_RENDERLIB_SOURCES}
 )
 
+add_engine_library(rbxgraphics
+  SOURCES ${OPENRBX_GRAPHICS_SOURCES}
+)
+if (TARGET rbxgraphics)
+  target_include_directories(rbxgraphics PRIVATE
+    "${PROJECT_SOURCE_DIR}/3rdparty/glu/include"
+  )
+endif()
+
 add_executable(webservice
   WebService/ThumbnailGenerator.cpp
   WebService/WebService.cpp
@@ -615,6 +632,9 @@ target_link_libraries(webservice PRIVATE
   stb_vorbis
   CURL::libcurl
 )
+if (NOT WIN32)
+  target_link_libraries(webservice PRIVATE OpenGL::GL X11::X11)
+endif()
 add_dependencies(webservice runtime_files)
 
 if (WIN32)
@@ -707,7 +727,7 @@ endif()
 set(OPENRBX_OGRE "${PROJECT_SOURCE_DIR}/Client/Rendering/OgreSDK")
 
 set(OPENRBX_CLIENT_ENGINE_LIBRARIES)
-foreach(lib rbxview renderlib rbxviewnew renderlibnew network_client app appdraw_rbxgfx appdraw appdraw_client lua)
+foreach(lib rbxview renderlib rbxviewnew renderlibnew network_client app appdraw_rbxgfx appdraw appdraw_client lua rbxgraphics)
   if (TARGET ${lib})
     list(APPEND OPENRBX_CLIENT_ENGINE_LIBRARIES ${lib})
   endif()

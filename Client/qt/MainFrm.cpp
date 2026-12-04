@@ -183,6 +183,7 @@ static const int indicatorPadding = 6;
 static const int statusBarHeight = 20;
 static const unsigned menuBarId = 1;
 static const int emptyLabelWidth = 22;
+static const int minimumWindowSize = 200;
 
 static bool isRecentFileCommand(unsigned id)
 {
@@ -1353,6 +1354,9 @@ void CMainFrame::restorePlacement(bool show)
 	bool maximized = false;
 	bool minimized = false;
 
+	QScreen* currentScreen = screen() != nullptr ? screen() : QGuiApplication::primaryScreen();
+	QRect work = currentScreen->availableGeometry();
+
 	QByteArray placement;
 	if (Profile::GetProfileBinary("Settings", "CMainFrameV2", placement)) {
 #ifdef _WIN32
@@ -1391,12 +1395,18 @@ void CMainFrame::restorePlacement(bool show)
 		wp.showCmd = SW_HIDE;
 		SetWindowPlacement(reinterpret_cast<HWND>(winId()), &wp);
 #else
-		QRect work = screen()->availableGeometry();
 		resize(work.width() * 3 / 4, work.height() * 3 / 4);
 #endif
 	}
 
-	if (!show || m_fullScreen) {
+	QRect restored = geometry();
+	if (restored.width() < minimumWindowSize || restored.height() < minimumWindowSize ||
+		!work.intersects(restored)) {
+		QSize size(work.width() * 3 / 4, work.height() * 3 / 4);
+		setGeometry(QRect(work.topLeft(), size.boundedTo(work.size())));
+	}
+
+	if (!show || (m_fullScreen && isVisible())) {
 		return;
 	}
 
@@ -1480,7 +1490,12 @@ void CMainFrame::updateMaximumSize()
 {
 	if (!m_changingResolution && !m_fullScreen && m_gameLayout) {
 		G3D::Vector2int16 size = CRenderSettings::singleton().getFullscreenSize();
-		setMaximumSize(size.x, size.y);
+		if (size.x >= minimumWindowSize && size.y >= minimumWindowSize) {
+			setMaximumSize(size.x, size.y);
+		}
+		else {
+			setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+		}
 	}
 	else {
 		setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);

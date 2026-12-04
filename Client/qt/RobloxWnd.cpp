@@ -18,12 +18,14 @@
 #include "View.h"
 #include "Workspace.h"
 #include "appdraw/AdornG3D.h"
+#include "appdraw/AdornGL.h"
 #include "appdraw/AdornRbxGfx.h"
 #include "appdraw/RbxEntity.h"
 #include "appdraw/RbxSceneManager.h"
 #include "appdraw/RbxSceneNode.h"
 #include "appdraw/VisualEngine.h"
 #include "network/Players.h"
+#include "rbxgraphics/Renderer.h"
 #include "rbxview/View.h"
 #include "reflection/enumconverter.h"
 #include "renderlib/Mesh.h"
@@ -126,6 +128,14 @@ static void removeRunView(RBX::DataModel* dataModel, RBX::IRunView* runView)
 
 void CRobloxWnd::resizeRbxGfx(int cx, int cy)
 {
+	if (m_glRenderer) {
+		m_glRenderer->resize(cx, cy);
+		if (RBX::AdornGL* adorn = dynamic_cast<RBX::AdornGL*>(m_adorn.get())) {
+			adorn->resize(cx, cy);
+		}
+		return;
+	}
+
 	if (m_visualEngine) {
 		Ogre::RenderWindow* window = m_visualEngine->m_renderWindow;
 		Ogre::Camera* camera = m_visualEngine->m_camera;
@@ -149,6 +159,14 @@ void CRobloxWnd::resizeRbxGfx(int cx, int cy)
 
 void CRobloxWnd::createRbxGfxView()
 {
+	if (m_glRenderer) {
+		std::unique_ptr<RBX::ViewNew::View> view(new RBX::ViewNew::View(m_dataModel));
+		view->setRenderer(m_glRenderer.get());
+		m_view = std::move(view);
+		m_adorn.reset(new RBX::AdornGL(m_glRenderer.get(), width(), height()));
+		return;
+	}
+
 	m_view.reset(new RBX::ViewNew::View(m_dataModel));
 	m_adorn.reset(new RBX::AdornRbxGfx(m_visualEngine));
 }
@@ -477,6 +495,13 @@ void CRobloxWnd::destroyGraphics()
 	if (m_graphicsMode == CRenderSettings::c_graphicsModeOpenGLStable) {
 		destroyRenderDevice();
 	}
+	else if (m_glRenderer) {
+		m_glRenderer->swapBuffers();
+		m_adorn.reset();
+		m_view.reset();
+		m_glRenderer->shutdown();
+		m_glRenderer.reset();
+	}
 	else if (m_visualEngine) {
 		m_adorn.reset();
 		delete m_visualEngine;
@@ -486,6 +511,10 @@ void CRobloxWnd::destroyGraphics()
 
 void CRobloxWnd::swapBuffers()
 {
+	if (m_glRenderer) {
+		return;
+	}
+
 	if (m_swapPending) {
 		ScopedStopwatch timer(m_view->getRenderStats().swapBuffer);
 		m_glWindow->swapGLBuffers();
@@ -607,6 +636,29 @@ void CRobloxWnd::OnTimer(unsigned nIDEvent)
 
 void CRobloxWnd::createRbxGfx(int cx, int cy)
 {
+	if (m_graphicsMode == CRenderSettings::c_graphicsModeOpenGLNew) {
+		m_glRenderer.reset(RBX::Graphics::createRenderer());
+		if (!m_glRenderer) {
+			throw std::runtime_error("Graphics failed to initialize: no renderer backend");
+		}
+		if (cx <= 0) {
+			cx = width();
+		}
+		if (cy <= 0) {
+			cy = height();
+		}
+		cx = std::max(cx, 1);
+		cy = std::max(cy, 1);
+		if (!m_glRenderer->attach(reinterpret_cast<void*>(winId()), cx, cy)) {
+			m_glRenderer.reset();
+			throw std::runtime_error("Graphics failed to initialize: OpenGL context creation failed");
+		}
+
+		bool bevels = CRenderSettings::singleton().m_bevelMode != CRenderSettings::c_bevelModeOff;
+		RBX::ViewNew::setBevelsEnabled(bevels);
+		return;
+	}
+
 #ifdef _WIN32
 	HWND hwnd = reinterpret_cast<HWND>(winId());
 	RECT rect;
@@ -872,6 +924,31 @@ void CRobloxWnd::renderG3D(bool draw2d)
 
 void CRobloxWnd::renderRbxGfx(bool draw2d)
 {
+	if (m_glRenderer) {
+		Ogre::Timer timer;
+		float milliseconds;
+		m_glRenderer->begin2D(width(), height());
+		{
+			ScopedStopwatch cpuTimer(m_view->getRenderStats().cpuRenderTotal);
+			timer.reset();
+			RBX::DataModel::Lock lock(m_dataModel);
+			RenderFrame frame(m_dataModel.get());
+			if (draw2d) {
+				m_dataModel->renderPass2d(m_adorn.get(), this);
+			}
+			m_dataModel->renderPass3dAdorn(m_adorn.get());
+			m_adorn->prepareRenderPass();
+			m_view->render(nullptr);
+			m_adorn->finishRenderPass();
+			m_glRenderer->end2D();
+			milliseconds = timer.getMilliseconds();
+		}
+		m_glRenderer->swapBuffers();
+		runViewValid(m_dataModel.get(), this);
+		(void) milliseconds;
+		return;
+	}
+
 	if (RBX::Network::Players::findLocalCharacter(m_dataModel.get()) == nullptr) {
 		Ogre::frameRateManagerEnabled = false;
 	}
@@ -925,6 +1002,11 @@ void CRobloxWnd::render(bool draw2d)
 
 bool CRobloxWnd::paintRbxGfx()
 {
+	if (m_glRenderer) {
+		render(true);
+		return true;
+	}
+
 #ifdef _WIN32
 	HWND hwnd = reinterpret_cast<HWND>(winId());
 	if (!repaintRequested) {

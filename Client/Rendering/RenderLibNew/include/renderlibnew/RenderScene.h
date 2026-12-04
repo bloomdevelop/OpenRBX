@@ -20,6 +20,10 @@ namespace G3D {
 class RenderDevice;
 } // namespace G3D
 
+namespace RBX::Graphics {
+class Renderer;
+} // namespace RBX::Graphics
+
 namespace Ogre {
 class RbxEntity;
 class RbxSceneNode;
@@ -54,6 +58,18 @@ private:
 	float meshDetail;
 	bool shadows;
 	float cameraDistance;
+
+	bool glShadowsEnabled = true;
+	int glShadowMapSize = 2048;
+	float glShadowBias = 0.0005f;
+	float glShadowDistance = 200.0f;
+	bool glShadowFrustumFit = true;
+	bool glShadowTexelSnap = true;
+	int glShadowPcfQuality = 2;
+	bool glShadowBetterBias = true;
+	float glShadowSlopeBias = 0.001f;
+	float glShadowNormalBias = 0.05f;
+	int glShadowCascadeCount = 4;
 	G3D::Array<G3D::ReferenceCountedPointer<Chunk>> chunkArray;
 	G3D::Array<unsigned int> shadowIndexArray;
 
@@ -73,6 +89,8 @@ public:
 
 	void updateLights(Ogre::VisualEngine* engine, bool useAllLightsInUnshadowedPass);
 	void setThrottle(float t, float m, bool s, float c);
+	void setShadowSettings(bool enabled, int mapSize, float bias, float distance, bool frustumFit,
+		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount);
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
 	void presetLighting(
 		G3D::ReferenceCountedPointer<G3D::Sky> sky,
@@ -85,6 +103,7 @@ public:
 	float getMeshDetail() const { return meshDetail; }
 
 	void render(G3D::RenderDevice* rd, const G3D::GCamera& camera);
+	void renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera& camera);
 };
 
 class SceneManager

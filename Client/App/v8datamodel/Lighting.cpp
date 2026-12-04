@@ -6,6 +6,7 @@
 #include "v8datamodel/Sky.h"
 
 #include <G3D/format.h>
+#include <algorithm>
 #include <vector>
 
 namespace RBX {
@@ -38,6 +39,50 @@ static RBX::Reflection::PropDescriptor<RBX::Lighting, std::string> prop_Time(
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, double> prop_ClockTime(
 	"ClockTime", "Data", &RBX::Lighting::getClockTime, &RBX::Lighting::setClockTime
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_ShadowsEnabled(
+	"ShadowsEnabled", "Appearance", &RBX::Lighting::getShadowsEnabled, &RBX::Lighting::setShadowsEnabled
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, int> desc_ShadowMapSize(
+	"ShadowMapSize", "Appearance", &RBX::Lighting::getShadowMapSize, &RBX::Lighting::setShadowMapSize
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, float> desc_ShadowBias(
+	"ShadowBias", "Appearance", &RBX::Lighting::getShadowBias, &RBX::Lighting::setShadowBias
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, float> desc_ShadowDistance(
+	"ShadowDistance", "Appearance", &RBX::Lighting::getShadowDistance, &RBX::Lighting::setShadowDistance
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_ShadowFrustumFit(
+	"ShadowFrustumFit", "Appearance", &RBX::Lighting::getShadowFrustumFit, &RBX::Lighting::setShadowFrustumFit
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_ShadowTexelSnap(
+	"ShadowTexelSnap", "Appearance", &RBX::Lighting::getShadowTexelSnap, &RBX::Lighting::setShadowTexelSnap
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, int> desc_ShadowPcfQuality(
+	"ShadowPcfQuality", "Appearance", &RBX::Lighting::getShadowPcfQuality, &RBX::Lighting::setShadowPcfQuality
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, int> desc_ShadowCascadeCount(
+	"ShadowCascadeCount", "Appearance", &RBX::Lighting::getShadowCascadeCount, &RBX::Lighting::setShadowCascadeCount
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_ShadowBetterBias(
+	"ShadowBetterBias", "Appearance", &RBX::Lighting::getShadowBetterBias, &RBX::Lighting::setShadowBetterBias
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, float> desc_ShadowSlopeBias(
+	"ShadowSlopeBias", "Appearance", &RBX::Lighting::getShadowSlopeBias, &RBX::Lighting::setShadowSlopeBias
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, float> desc_ShadowNormalBias(
+	"ShadowNormalBias", "Appearance", &RBX::Lighting::getShadowNormalBias, &RBX::Lighting::setShadowNormalBias
 );
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, float> prop_GeographicLatitude(
@@ -267,6 +312,111 @@ void Lighting::setAmbientTop(G3D::Color3 value)
 	if (value != ambientTop) {
 		ambientTop = value;
 		raisePropertyChanged(desc_AmbientTop);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowsEnabled(bool value)
+{
+	if (value != shadowsEnabled) {
+		shadowsEnabled = value;
+		raisePropertyChanged(desc_ShadowsEnabled);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowMapSize(int value)
+{
+	value = std::clamp(value, 256, 4096);
+	if (value != shadowMapSize) {
+		shadowMapSize = value;
+		raisePropertyChanged(desc_ShadowMapSize);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowBias(float value)
+{
+	if (value != shadowBias) {
+		shadowBias = value;
+		raisePropertyChanged(desc_ShadowBias);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowDistance(float value)
+{
+	value = std::max(value, 1.0f);
+	if (value != shadowDistance) {
+		shadowDistance = value;
+		raisePropertyChanged(desc_ShadowDistance);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowFrustumFit(bool value)
+{
+	if (value != shadowFrustumFit) {
+		shadowFrustumFit = value;
+		raisePropertyChanged(desc_ShadowFrustumFit);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowTexelSnap(bool value)
+{
+	if (value != shadowTexelSnap) {
+		shadowTexelSnap = value;
+		raisePropertyChanged(desc_ShadowTexelSnap);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowPcfQuality(int value)
+{
+	value = std::clamp(value, 0, 3);
+	if (value != shadowPcfQuality) {
+		shadowPcfQuality = value;
+		raisePropertyChanged(desc_ShadowPcfQuality);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowBetterBias(bool value)
+{
+	if (value != shadowBetterBias) {
+		shadowBetterBias = value;
+		raisePropertyChanged(desc_ShadowBetterBias);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowSlopeBias(float value)
+{
+	value = std::clamp(value, 0.0f, 0.02f);
+	if (value != shadowSlopeBias) {
+		shadowSlopeBias = value;
+		raisePropertyChanged(desc_ShadowSlopeBias);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowNormalBias(float value)
+{
+	value = std::clamp(value, 0.0f, 0.5f);
+	if (value != shadowNormalBias) {
+		shadowNormalBias = value;
+		raisePropertyChanged(desc_ShadowNormalBias);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setShadowCascadeCount(int value)
+{
+	value = std::clamp(value, 1, 4);
+	if (value != shadowCascadeCount) {
+		shadowCascadeCount = value;
+		raisePropertyChanged(desc_ShadowCascadeCount);
 		fireLightingChanged(false);
 	}
 }

@@ -18,6 +18,11 @@ class DataModel;
 class Instance;
 class ProceduralSky;
 
+namespace Graphics {
+class Renderer;
+class Texture;
+} // namespace Graphics
+
 namespace RenderNew {
 class Model;
 } // namespace RenderNew
@@ -43,11 +48,14 @@ public:
 
 private:
 	bool m_skyBoxValid;
+	RBX::Graphics::Renderer* renderer = nullptr;
+	std::shared_ptr<RBX::Graphics::Texture> m_skyBoxGL;
 
 public:
 	View(std::shared_ptr<DataModel> dataModel);
 	~View() override;
 
+	void setRenderer(RBX::Graphics::Renderer* value);
 	void render(void* rd) override;
 
 	float getShadingQuality() const override;
@@ -65,6 +73,10 @@ private:
 	void loadSkyBox(void* rd);
 	void loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky);
 	void updateLighting(void* rd);
+
+	void loadSkyBoxGL();
+	void loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky);
+	void updateLightingGL();
 };
 
 extern bool bevelsEnabled;

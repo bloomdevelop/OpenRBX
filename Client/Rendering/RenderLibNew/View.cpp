@@ -34,7 +34,9 @@
 #include <OgreTextureManager.h>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
+#include <rbxgraphics/Renderer.h>
 #include <vector>
 
 #ifdef _WIN32
@@ -55,6 +57,7 @@ void View::invalidateLighting(bool updateSkybox)
 	lightingValid = false;
 	if (updateSkybox) {
 		m_skyBoxValid = false;
+		m_skyBoxGL.reset();
 	}
 }
 
@@ -127,6 +130,12 @@ void View::suppressSkybox()
 
 	G3D::Color4 clearColor = lighting->getClearColor();
 	renderLibScene->colorClearValue = clearColor;
+
+	if (renderer) {
+		renderer->clearSkyBox();
+		m_skyBoxGL.reset();
+		m_skyBoxValid = true;
+	}
 }
 
 void View::loadSkyBox(void* rd)
@@ -417,8 +426,175 @@ void View::updateLighting(void* rd)
 	}
 }
 
+void View::setRenderer(RBX::Graphics::Renderer* value)
+{
+	renderer = value;
+	lightingValid = false;
+	m_skyBoxValid = false;
+	m_skyBoxGL.reset();
+}
+
+void View::loadSkyBoxGL()
+{
+	if (!renderer) {
+		return;
+	}
+
+	Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
+	ContentId up;
+	ContentId lf;
+	ContentId rt;
+	ContentId bk;
+	ContentId ft;
+	ContentId dn;
+
+	if (lighting == nullptr || lighting->sky == nullptr) {
+		up = ContentId::fromAssets("Sky\\null_plainsky512_up.jpg");
+		lf = ContentId::fromAssets("Sky\\null_plainsky512_lf.jpg");
+		rt = ContentId::fromAssets("Sky\\null_plainsky512_rt.jpg");
+		bk = ContentId::fromAssets("Sky\\null_plainsky512_bk.jpg");
+		ft = ContentId::fromAssets("Sky\\null_plainsky512_ft.jpg");
+		dn = ContentId::fromAssets("Sky\\null_plainsky512_dn.jpg");
+	}
+	else {
+		up = lighting->sky->skyUp;
+		dn = lighting->sky->skyDn;
+		lf = lighting->sky->skyLf;
+		rt = lighting->sky->skyRt;
+		ft = lighting->sky->skyFt;
+		bk = lighting->sky->skyBk;
+	}
+
+	std::string skyFolder =
+		ContentProvider::singleton().getAssetFile("Sky") + (char) std::filesystem::path::preferred_separator;
+	std::string fallback[6] = {
+		skyFolder + "null_plainsky512_bk.jpg", skyFolder + "null_plainsky512_ft.jpg",
+		skyFolder + "null_plainsky512_lf.jpg", skyFolder + "null_plainsky512_rt.jpg",
+		skyFolder + "null_plainsky512_up.jpg", skyFolder + "null_plainsky512_dn.jpg",
+	};
+
+	std::string files[6];
+	// GL cube faces are -Z, +Z, -X, +X, +Y, -Y; the sky images are laid out for a
+	// viewer inside the box, so ft is -Z and bk is +Z.
+	ContentId ids[6] = {ft, bk, lf, rt, up, dn};
+	for (int i = 0; i < 6; ++i) {
+		try {
+			files[i] = ContentProvider::singleton().getFile(ids[i]);
+		}
+		catch (...) {
+			files[i] = fallback[i];
+		}
+	}
+
+	std::vector<std::unique_ptr<G3D::GImage>> images;
+	images.reserve(6);
+	for (int i = 0; i < 6; ++i) {
+		try {
+			images.emplace_back(new G3D::GImage(files[i], G3D::GImage::AUTODETECT));
+		}
+		catch (...) {
+			images.emplace_back(new G3D::GImage(fallback[i], G3D::GImage::AUTODETECT));
+		}
+	}
+
+	RBX::Graphics::TextureDesc faces[6];
+	for (int i = 0; i < 6; ++i) {
+		faces[i].width = images[i]->width;
+		faces[i].height = images[i]->height;
+		faces[i].format =
+			images[i]->channels == 4 ? RBX::Graphics::TextureFormat::RGBA8 : RBX::Graphics::TextureFormat::RGB8;
+		faces[i].pixels = images[i]->byte();
+		faces[i].generateMipmaps = false;
+		faces[i].repeat = false;
+	}
+
+	m_skyBoxGL = renderer->createTextureCube(faces);
+	renderer->setSkyBox(m_skyBoxGL);
+}
+
+void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky)
+{
+	if (!renderer || !proceduralSky) {
+		return;
+	}
+
+	const int size = RBX::ProceduralSky::DEFAULT_FACE_SIZE;
+	const size_t faceBytes = static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size));
+	std::vector<G3D::uint8> pixels(faceBytes * RBX::ProceduralSky::FACE_COUNT);
+	proceduralSky->renderFaces(pixels.data(), size);
+
+	RBX::Graphics::TextureDesc faces[RBX::ProceduralSky::FACE_COUNT];
+	for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; ++face) {
+		faces[face].width = size;
+		faces[face].height = size;
+		faces[face].format = RBX::Graphics::TextureFormat::RGB8;
+		faces[face].pixels = pixels.data() + faceBytes * face;
+		faces[face].generateMipmaps = false;
+		faces[face].repeat = false;
+	}
+
+	m_skyBoxGL = renderer->createTextureCube(faces);
+	renderer->setSkyBox(m_skyBoxGL);
+}
+
+void View::updateLightingGL()
+{
+	if (!renderer || lightingValid) {
+		return;
+	}
+
+	Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
+	if (lighting == nullptr) {
+		lightingValid = true;
+		return;
+	}
+
+	if (lighting->isSkySuppressed()) {
+		renderer->clearSkyBox();
+		m_skyBoxGL.reset();
+		m_skyBoxValid = true;
+	}
+	else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
+		if (!m_skyBoxValid) {
+			loadProceduralSkyBoxGL(proceduralSky);
+			m_skyBoxValid = true;
+		}
+	}
+	else if (!m_skyBoxValid) {
+		try {
+			loadSkyBoxGL();
+		}
+		catch (const std::exception& e) {
+			StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load sky box: %s", e.what());
+			renderer->clearSkyBox();
+			m_skyBoxGL.reset();
+		}
+		m_skyBoxValid = true;
+	}
+
+	renderLibScene->presetLighting(
+		G3D::ReferenceCountedPointer<G3D::Sky>(), lighting->getSkyParameters(), lighting->getAmbientTop(),
+		lighting->getAmbientBottom()
+	);
+	renderLibScene->colorClearValue = lighting->getClearColor();
+	renderLibScene->setShadowSettings(
+		lighting->getShadowsEnabled(), lighting->getShadowMapSize(), lighting->getShadowBias(),
+		lighting->getShadowDistance(), lighting->getShadowFrustumFit(),
+		lighting->getShadowTexelSnap(), lighting->getShadowPcfQuality(),
+		lighting->getShadowBetterBias(), lighting->getShadowSlopeBias(),
+		lighting->getShadowNormalBias(), lighting->getShadowCascadeCount()
+	);
+	lightingValid = true;
+}
+
 void View::render(void* rd)
 {
+	if (renderer) {
+		updateLightingGL();
+		renderLibScene->renderGL(renderer, dataModel->getWorkspace()->getGCamera());
+		return;
+	}
+
 	updateLighting(rd);
 	renderLibScene->render(static_cast<G3D::RenderDevice*>(rd), dataModel->getWorkspace()->getGCamera());
 }

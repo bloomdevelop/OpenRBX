@@ -28,6 +28,18 @@ private:
 	G3D::Color4 clearColor;
 	std::chrono::seconds timeOfDay;
 
+	bool shadowsEnabled = true;
+	int shadowMapSize = 2048;
+	float shadowBias = 0.0005f;
+	float shadowDistance = 200.0f;
+	bool shadowFrustumFit = true;
+	bool shadowTexelSnap = true;
+	int shadowPcfQuality = 2;
+	bool shadowBetterBias = true;
+	float shadowSlopeBias = 0.001f;
+	float shadowNormalBias = 0.05f;
+	int shadowCascadeCount = 4;
+
 public:
 	Lighting();
 
@@ -52,6 +64,29 @@ public:
 
 	G3D::Color3 getAmbientBottom() const { return ambientBottom; }
 	void setAmbientBottom(G3D::Color3 value);
+
+	bool getShadowsEnabled() const { return shadowsEnabled; }
+	void setShadowsEnabled(bool value);
+	int getShadowMapSize() const { return shadowMapSize; }
+	void setShadowMapSize(int value);
+	float getShadowBias() const { return shadowBias; }
+	void setShadowBias(float value);
+	float getShadowDistance() const { return shadowDistance; }
+	void setShadowDistance(float value);
+	bool getShadowFrustumFit() const { return shadowFrustumFit; }
+	void setShadowFrustumFit(bool value);
+	bool getShadowTexelSnap() const { return shadowTexelSnap; }
+	void setShadowTexelSnap(bool value);
+	int getShadowPcfQuality() const { return shadowPcfQuality; }
+	void setShadowPcfQuality(int value);
+	bool getShadowBetterBias() const { return shadowBetterBias; }
+	void setShadowBetterBias(bool value);
+	float getShadowSlopeBias() const { return shadowSlopeBias; }
+	void setShadowSlopeBias(float value);
+	float getShadowNormalBias() const { return shadowNormalBias; }
+	void setShadowNormalBias(float value);
+	int getShadowCascadeCount() const { return shadowCascadeCount; }
+	void setShadowCascadeCount(int value);
 
 	std::string getTimeStr() const;
 	void setTimeStr(const std::string& value);

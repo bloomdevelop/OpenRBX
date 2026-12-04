@@ -8,6 +8,8 @@
 #include <OgreLogManager.h>
 #include <OgreSubMesh.h>
 #include <cstdio>
+#include <rbxgraphics/Renderer.h>
+#include <unordered_map>
 
 namespace RBX::RenderNew {
 
@@ -57,6 +59,7 @@ void Mesh::sendGeometry(const Level* lvl, G3D::RenderDevice* rd)
 void Mesh::Level::releaseSubMesh()
 {
 	m_subMeshDirty = true;
+	m_glMeshDirty = true;
 
 	if (m_subMesh) {
 		delete m_subMesh;
@@ -70,6 +73,85 @@ void Mesh::Level::releaseSubMesh()
 		indexData = nullptr;
 		Ogre::RbxSceneNode::removeSubMeshSphere(sharedMesh->getSubMesh(m_sharedSubMeshIndex));
 	}
+}
+
+Mesh::Level::Level()
+	: primitive(G3D::RenderDevice::TRIANGLES), m_subMeshDirty(true), m_sharedSubMeshIndex(-1), m_subMesh(nullptr),
+	  m_glMeshDirty(true)
+{
+}
+
+std::shared_ptr<RBX::Graphics::Mesh> Mesh::Level::getGLMesh(RBX::Graphics::Renderer* renderer)
+{
+	if (!renderer) {
+		return nullptr;
+	}
+
+	if (m_glMesh && !m_glMeshDirty) {
+		return m_glMesh;
+	}
+
+	if (primitive != G3D::RenderDevice::TRIANGLES && primitive != G3D::RenderDevice::QUADS) {
+		return nullptr;
+	}
+
+	RBX::Graphics::MeshData data;
+	std::unordered_map<unsigned int, unsigned int> remap;
+	remap.reserve(indexArray.size());
+
+	auto appendVertex = [&](unsigned int index) -> unsigned int {
+		auto existing = remap.find(index);
+		if (existing != remap.end()) {
+			return existing->second;
+		}
+
+		const G3D::Vector3& position = visibleGeometry.vertexArray[index];
+		const G3D::Vector3& normal = visibleGeometry.normalArray[index];
+		const G3D::Vector2& texCoord = texCoordArray[index];
+
+		RBX::Graphics::Vertex vertex;
+		vertex.x = position.x;
+		vertex.y = position.y;
+		vertex.z = position.z;
+		vertex.nx = normal.x;
+		vertex.ny = normal.y;
+		vertex.nz = normal.z;
+		vertex.u = texCoord.x;
+		vertex.v = texCoord.y;
+		vertex.color = 0xffffffffu;
+
+		unsigned int newIndex = static_cast<unsigned int>(data.vertices.size());
+		data.vertices.push_back(vertex);
+		remap[index] = newIndex;
+		return newIndex;
+	};
+
+	if (primitive == G3D::RenderDevice::TRIANGLES) {
+		data.indices.reserve(indexArray.size());
+		for (int i = 0; i < indexArray.size(); ++i) {
+			data.indices.push_back(appendVertex(indexArray[i]));
+		}
+	}
+	else {
+		data.indices.reserve(indexArray.size() / 4 * 6);
+		for (int i = 0; i + 3 < indexArray.size(); i += 4) {
+			unsigned int i0 = appendVertex(indexArray[i + 0]);
+			unsigned int i1 = appendVertex(indexArray[i + 1]);
+			unsigned int i2 = appendVertex(indexArray[i + 2]);
+			unsigned int i3 = appendVertex(indexArray[i + 3]);
+			data.indices.push_back(i0);
+			data.indices.push_back(i1);
+			data.indices.push_back(i3);
+			data.indices.push_back(i3);
+			data.indices.push_back(i1);
+			data.indices.push_back(i2);
+		}
+	}
+
+
+	m_glMesh = renderer->createMesh(data);
+	m_glMeshDirty = false;
+	return m_glMesh;
 }
 
 void Mesh::updateSharedMesh(Ogre::VisualEngine* engine)
@@ -271,6 +353,9 @@ Mesh::~Mesh()
 
 void Mesh::Level::makeHWSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box)
 {
+	// The caller rebuilds this submesh after geometry changes; the GL cache must follow.
+	m_glMeshDirty = true;
+
 	if (m_subMeshDirty) {
 		std::vector<unsigned int> triangles;
 		Ogre::SubMesh* subMesh;
@@ -329,6 +414,9 @@ void Mesh::Level::makeHWSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox
 
 void Mesh::Level::makeSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box)
 {
+	// The caller rebuilds this submesh after geometry changes; the GL cache must follow.
+	m_glMeshDirty = true;
+
 	char name[8];
 	sprintf(name, "m%d", subMeshNameCounter++);
 

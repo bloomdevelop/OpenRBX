@@ -25,12 +25,74 @@
 #include <OgreTextureManager.h>
 #include <OgreTextureUnitState.h>
 #include <OgreTimer.h>
+#include <algorithm>
 #include <cstdio>
+#include <rbxgraphics/Renderer.h>
 #include <stdexcept>
 
 namespace RBX::RenderNew {
 
 static int materialNameCounter;
+
+namespace {
+
+struct FrustumPlane
+{
+	RBX::Graphics::Vec3 normal;
+	float distance;
+};
+
+// Rows of a column-major matrix hold the x/y/z/w clip coordinates.
+void extractFrustumPlanes(const RBX::Graphics::Mat4& viewProjection, FrustumPlane planes[6])
+{
+	const float* m = viewProjection.m;
+	const RBX::Graphics::Vec3 x(m[0], m[4], m[8]);
+	const RBX::Graphics::Vec3 y(m[1], m[5], m[9]);
+	const RBX::Graphics::Vec3 z(m[2], m[6], m[10]);
+	const RBX::Graphics::Vec3 w(m[3], m[7], m[11]);
+	planes[0] = FrustumPlane{w + x, m[15] + m[12]};
+	planes[1] = FrustumPlane{w - x, m[15] - m[12]};
+	planes[2] = FrustumPlane{w + y, m[15] + m[13]};
+	planes[3] = FrustumPlane{w - y, m[15] - m[13]};
+	planes[4] = FrustumPlane{w + z, m[15] + m[14]};
+	planes[5] = FrustumPlane{w - z, m[15] - m[14]};
+}
+
+bool aabbIntersectsFrustum(const RBX::Graphics::AABox& box, const FrustumPlane planes[6])
+{
+	for (int i = 0; i < 6; ++i) {
+		const FrustumPlane& plane = planes[i];
+		const RBX::Graphics::Vec3 positive(
+			plane.normal.x >= 0.0f ? box.maximum.x : box.minimum.x,
+			plane.normal.y >= 0.0f ? box.maximum.y : box.minimum.y,
+			plane.normal.z >= 0.0f ? box.maximum.z : box.minimum.z
+		);
+		if (RBX::Graphics::dot(plane.normal, positive) + plane.distance < 0.0f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+RBX::Graphics::AABox transformAABB(const RBX::Graphics::AABox& local, const G3D::CoordinateFrame& frame)
+{
+	RBX::Graphics::Vec3 minimum;
+	RBX::Graphics::Vec3 maximum;
+	for (int corner = 0; corner < 8; ++corner) {
+		const G3D::Vector3 point(
+			(corner & 1) ? local.maximum.x : local.minimum.x,
+			(corner & 2) ? local.maximum.y : local.minimum.y,
+			(corner & 4) ? local.maximum.z : local.minimum.z
+		);
+		const G3D::Vector3 world = frame.pointToWorldSpace(point);
+		const RBX::Graphics::Vec3 translated(world.x, world.y, world.z);
+		minimum = corner == 0 ? translated : RBX::Graphics::min(minimum, translated);
+		maximum = corner == 0 ? translated : RBX::Graphics::max(maximum, translated);
+	}
+	return RBX::Graphics::AABox(minimum, maximum);
+}
+
+} // namespace
 
 void RenderScene::updateLights(Ogre::VisualEngine* engine, bool useAllLightsInUnshadowedPass)
 {
@@ -158,6 +220,23 @@ void RenderScene::setThrottle(float t, float m, bool s, float c)
 	}
 }
 
+void RenderScene::setShadowSettings(bool enabled, int mapSize, float bias, float distance,
+	bool frustumFit, bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias,
+	int cascadeCount)
+{
+	glShadowsEnabled = enabled;
+	glShadowMapSize = mapSize;
+	glShadowBias = bias;
+	glShadowDistance = distance;
+	glShadowFrustumFit = frustumFit;
+	glShadowTexelSnap = texelSnap;
+	glShadowPcfQuality = pcfQuality;
+	glShadowBetterBias = betterBias;
+	glShadowSlopeBias = slopeBias;
+	glShadowNormalBias = normalBias;
+	glShadowCascadeCount = cascadeCount;
+}
+
 void RenderScene::setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L)
 {
 	desiredLighting = L;
@@ -205,6 +284,194 @@ RenderScene::RenderScene()
 {
 	desiredLighting = lighting = G3D::Lighting::create();
 	m_rootNode = nullptr;
+}
+
+void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera& camera)
+{
+	if (!renderer) {
+		return;
+	}
+
+	G3D::CoordinateFrame cameraFrame = camera.getCoordinateFrame();
+	const G3D::Matrix3& rotation = cameraFrame.rotation;
+
+	RBX::Graphics::Mat4 view = RBX::Graphics::Mat4::fromBasis(
+		RBX::Graphics::Vec3(rotation[0][0], rotation[0][1], rotation[0][2]),
+		RBX::Graphics::Vec3(rotation[1][0], rotation[1][1], rotation[1][2]),
+		RBX::Graphics::Vec3(rotation[2][0], rotation[2][1], rotation[2][2]),
+		RBX::Graphics::Vec3(0.0f, 0.0f, 0.0f)
+	);
+	// The columns above form the transpose of the rotation, i.e. the
+	// world-to-camera rotation. Compute the matching translation.
+	RBX::Graphics::Vec3 cameraPosition(cameraFrame.translation.x, cameraFrame.translation.y, cameraFrame.translation.z);
+	RBX::Graphics::Vec3 inverseTranslation(
+		-(rotation[0][0] * cameraPosition.x + rotation[1][0] * cameraPosition.y + rotation[2][0] * cameraPosition.z),
+		-(rotation[0][1] * cameraPosition.x + rotation[1][1] * cameraPosition.y + rotation[2][1] * cameraPosition.z),
+		-(rotation[0][2] * cameraPosition.x + rotation[1][2] * cameraPosition.y + rotation[2][2] * cameraPosition.z)
+	);
+	view.m[12] = inverseTranslation.x;
+	view.m[13] = inverseTranslation.y;
+	view.m[14] = inverseTranslation.z;
+
+	float nearPlane = -camera.getNearPlaneZ();
+	float farPlane = -camera.getFarPlaneZ();
+	float aspect = static_cast<float>(renderer->width()) / static_cast<float>(std::max(1, renderer->height()));
+
+	RBX::Graphics::Camera graphicsCamera;
+	graphicsCamera.view = view;
+	graphicsCamera.projection = RBX::Graphics::Mat4::perspective(
+		static_cast<float>(camera.getFieldOfView()), aspect, nearPlane, farPlane
+	);
+	graphicsCamera.position = cameraPosition;
+	graphicsCamera.nearPlane = nearPlane;
+	graphicsCamera.farPlane = farPlane;
+	graphicsCamera.clearColor = RBX::Graphics::Color4(
+		colorClearValue.r, colorClearValue.g, colorClearValue.b, colorClearValue.a
+	);
+
+	FrustumPlane frustumPlanes[6];
+	extractFrustumPlanes(graphicsCamera.viewProjection(), frustumPlanes);
+
+	struct TransparentDraw
+	{
+		std::shared_ptr<RBX::Graphics::Mesh> mesh;
+		RBX::Graphics::Material material;
+		RBX::Graphics::Mat4 transform;
+		float distanceSquared;
+	};
+	std::vector<TransparentDraw> transparentDraws;
+
+	RBX::Graphics::Light light;
+	light.ambientTop = RBX::Graphics::Color4(lighting->ambientTop.r, lighting->ambientTop.g, lighting->ambientTop.b);
+	light.ambientBottom =
+		RBX::Graphics::Color4(lighting->ambientBottom.r, lighting->ambientBottom.g, lighting->ambientBottom.b);
+	if (lighting->shadowedLightArray.size() > 0) {
+		const G3D::GLight& sun = lighting->shadowedLightArray[0];
+		light.direction = RBX::Graphics::Vec3(sun.position.x, sun.position.y, sun.position.z);
+		light.color = RBX::Graphics::Color4(sun.color.r, sun.color.g, sun.color.b);
+	}
+	else if (!desiredSkyParameters.lightDirection.isZero()) {
+		light.direction = RBX::Graphics::Vec3(
+			desiredSkyParameters.lightDirection.x, desiredSkyParameters.lightDirection.y,
+			desiredSkyParameters.lightDirection.z
+		);
+		light.color = RBX::Graphics::Color4(
+			desiredSkyParameters.lightColor.r, desiredSkyParameters.lightColor.g, desiredSkyParameters.lightColor.b
+		);
+	}
+	light.shadowsEnabled = glShadowsEnabled;
+	light.shadowMapSize = glShadowMapSize;
+	light.shadowBias = glShadowBias;
+	light.shadowDistance = glShadowDistance;
+	light.shadowFrustumFit = glShadowFrustumFit;
+	light.shadowTexelSnap = glShadowTexelSnap;
+	light.shadowPcfQuality = glShadowPcfQuality;
+	light.shadowBetterBias = glShadowBetterBias;
+	light.shadowSlopeBias = glShadowSlopeBias;
+	light.shadowNormalBias = glShadowNormalBias;
+	light.shadowCascadeCount = glShadowCascadeCount;
+
+	renderer->beginFrame(graphicsCamera, light);
+
+	for (int i = 0; i < chunkArray.size(); ++i) {
+		Chunk* chunk = chunkArray[i].getPointer();
+		if (!chunk) {
+			continue;
+		}
+
+		G3D::ReferenceCountedPointer<Mesh> mesh = chunk->getMesh();
+		G3D::ReferenceCountedPointer<Material> material = chunk->getMaterial();
+		if (mesh.isNull() || material.isNull()) {
+			continue;
+		}
+
+		const Material::Level* materialLevel = material->detailLevel(0.0f);
+		if (!materialLevel) {
+			continue;
+		}
+
+		Mesh::LevelRef meshLevel = mesh->detailLevel(0.0f);
+		if (meshLevel.isNull()) {
+			continue;
+		}
+
+		std::shared_ptr<RBX::Graphics::Mesh> glMesh = meshLevel->getGLMesh(renderer);
+		if (!glMesh) {
+			continue;
+		}
+
+		const RBX::Graphics::AABox worldBounds = transformAABB(glMesh->bounds(), chunk->cframe());
+
+		const G3D::CoordinateFrame& frame = chunk->cframe();
+		const G3D::Matrix3& chunkRotation = frame.rotation;
+		RBX::Graphics::Mat4 transform = RBX::Graphics::Mat4::fromBasis(
+			RBX::Graphics::Vec3(chunkRotation[0][0], chunkRotation[1][0], chunkRotation[2][0]),
+			RBX::Graphics::Vec3(chunkRotation[0][1], chunkRotation[1][1], chunkRotation[2][1]),
+			RBX::Graphics::Vec3(chunkRotation[0][2], chunkRotation[1][2], chunkRotation[2][2]),
+			RBX::Graphics::Vec3(frame.translation.x, frame.translation.y, frame.translation.z)
+		);
+
+		if (!aabbIntersectsFrustum(worldBounds, frustumPlanes)) {
+			// Off-screen casters still cast shadows into the view.
+			if (chunk->castsShadows() && materialLevel->transparent() <= 0.0f) {
+				renderer->drawMesh(glMesh, RBX::Graphics::Material(), transform, true);
+			}
+			continue;
+		}
+
+		RBX::Graphics::Material graphicsMaterial;
+		if (!materialLevel->mBaseTexture.isNull()) {
+			graphicsMaterial.texture = materialLevel->mBaseTexture->resolveGL(renderer);
+		}
+		const G3D::Color3& color = materialLevel->color();
+		float transparency = materialLevel->transparent();
+		graphicsMaterial.color = RBX::Graphics::Color4(color.r, color.g, color.b, 1.0f - transparency);
+		graphicsMaterial.unlit = false;
+		graphicsMaterial.depthWrite = transparency <= 0.0f;
+		graphicsMaterial.depthTest = true;
+		graphicsMaterial.polygonOffset = chunk->polygonOffset * 10.0f;
+
+		bool textureHasAlpha = graphicsMaterial.texture && graphicsMaterial.texture->hasAlpha();
+		if (transparency > 0.0f) {
+			graphicsMaterial.blend = RBX::Graphics::BlendMode::Alpha;
+		}
+		else if (textureHasAlpha) {
+			// Match OGRE: alpha-test triangle decals, alpha-blend everything else; a 1/255 test bloats mipmapped quad edges.
+			if (meshLevel->primitive == G3D::RenderDevice::TRIANGLES) {
+				graphicsMaterial.alphaTest = true;
+			}
+			else {
+				graphicsMaterial.blend = RBX::Graphics::BlendMode::Alpha;
+				graphicsMaterial.depthWrite = false;
+			}
+		}
+
+		if (transparency > 0.0f) {
+			const RBX::Graphics::Vec3 toCenter = worldBounds.center() - cameraPosition;
+			transparentDraws.push_back(
+				{glMesh, graphicsMaterial, transform, RBX::Graphics::dot(toCenter, toCenter)}
+			);
+		}
+		else {
+			renderer->drawMesh(glMesh, graphicsMaterial, transform);
+		}
+	}
+
+	std::sort(transparentDraws.begin(), transparentDraws.end(),
+		[](const TransparentDraw& a, const TransparentDraw& b) {
+			return a.distanceSquared > b.distanceSquared;
+		});
+	for (const TransparentDraw& draw : transparentDraws) {
+		renderer->drawMesh(draw.mesh, draw.material, draw.transform);
+	}
+
+	renderer->endFrame();
+
+	const RBX::Graphics::Statistics& statistics = renderer->statistics();
+	renderStats.totalTriangles = static_cast<int>(statistics.triangles);
+	renderStats.unshadowedTriangles = renderStats.totalTriangles;
+	renderStats.diffuseProxyCount = chunkArray.size();
+	renderStats.majorStateChanges = static_cast<int>(statistics.stateChanges);
 }
 
 void RenderScene::render(G3D::RenderDevice* rd, const G3D::GCamera& camera)

@@ -2,6 +2,7 @@
 
 #include "gui/GUI.h"
 #include "gui/GuiEvent.h"
+#include "humanoid/Humanoid.h"
 #include "network/Players.h"
 #include "rbxgraphics/Adorn.h"
 #include "reflection/reflection.h"
@@ -496,6 +497,13 @@ void DataModel::renderPass3dAdorn(Adorn* adorn)
 		}
 		if (!forceArrowCursor) {
 			workspace->getCurrentMouseCommand()->render3dAdorn(adorn);
+		}
+		// Draw the click-to-move marker last so a respawn forcefield tints it instead of covering it.
+		if (Humanoid* humanoid = Humanoid::getLocalHumanoidFromContext(workspace.get())) {
+			G3D::Vector3 waypoint;
+			if (humanoid->hasWalkToPoint(waypoint)) {
+				Humanoid::renderWaypoint(adorn, waypoint);
+			}
 		}
 	}
 }

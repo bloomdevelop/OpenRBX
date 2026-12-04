@@ -253,17 +253,6 @@ std::shared_ptr<AutoJoint> newJoint(bool animated)
 
 void Humanoid::render3dAdorn(Adorn* adorn)
 {
-	if (walkMode == CLICK_TO_MOVE) {
-		if (this == getLocalHumanoidFromContext(this)) {
-			if (Workspace::findWorkspace(this)) {
-				G3D::Vector3 worldPosition;
-				if (hasWalkToPoint(worldPosition)) {
-					renderWaypoint(adorn, worldPosition);
-				}
-			}
-		}
-	}
-
 	if (Running* running = dynamic_cast<Running*>(currentState.get())) {
 		running->render3dAdorn(adorn);
 	}

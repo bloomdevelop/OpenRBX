@@ -13,6 +13,7 @@
 #include <OgreTextureManager.h>
 #include <algorithm>
 #include <fstream>
+#include <rbxgraphics/Renderer.h>
 
 namespace RBX::RenderNew {
 
@@ -46,6 +47,61 @@ TextureProxyRef TextureProxy::shade(const G3D::Color3& baseColor, const TextureP
 	answer->shadeTexture = this;
 
 	return answer;
+}
+
+std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::Renderer* renderer)
+{
+	if (m_glTexture || !renderer) {
+		return m_glTexture;
+	}
+
+	try {
+		if (!shadeTexture.isNull()) {
+			G3D::GImage image(shadeTexture->filename, G3D::GImage::AUTODETECT);
+			if (image.channels == 3) {
+				G3D::Color3uint8 colorTable[256];
+				for (int i = 0; i < 256; ++i) {
+					colorTable[i] = G3D::Color3uint8(i, i, i);
+					shadePixel(G3D::Color3uint8(shadeColor), colorTable[i]);
+				}
+
+				for (int y = 0; y < image.height; ++y) {
+					for (int x = 0; x < image.width; ++x) {
+						G3D::Color3uint8& pixel = image.pixel3(x, y);
+						pixel = colorTable[pixel.r];
+					}
+				}
+
+				RBX::Graphics::TextureDesc desc;
+				desc.width = image.width;
+				desc.height = image.height;
+				desc.format = RBX::Graphics::TextureFormat::RGB8;
+				// GImage rows are top-down, as in resolve()'s Ogre path; no vertical flip.
+				desc.pixels = image.byte();
+				desc.generateMipmaps = true;
+				desc.repeat = true;
+				m_glTexture = renderer->createTexture(desc);
+			}
+			else {
+				// pixel3()/RGB8 shading only fits RGB data; keep 4-channel files unshaded.
+				m_glTexture = renderer->loadTexture(shadeTexture->filename, true, true);
+			}
+		}
+		else {
+			m_glTexture = renderer->loadTexture(filename, true, true);
+		}
+
+		if (m_glTexture) {
+			root = nullptr;
+			shadeTexture = nullptr;
+			loaded = true;
+		}
+	}
+	catch (const std::exception& e) {
+		StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load texture %s: %s", filename.c_str(), e.what());
+	}
+
+	return m_glTexture;
 }
 
 G3D::ReferenceCountedPointer<G3D::Texture> TextureProxy::getIfResolved() const
@@ -149,7 +205,11 @@ G3D::Vector2 TextureProxy::getSize()
 {
 	G3D::Vector2 size;
 
-	if (!m_texture.isNull()) {
+	if (m_glTexture) {
+		size.x = static_cast<float>(m_glTexture->width());
+		size.y = static_cast<float>(m_glTexture->height());
+	}
+	else if (!m_texture.isNull()) {
 		size.x = (float) m_texture->getWidth();
 		size.y = (float) m_texture->getHeight();
 	}

@@ -11,10 +11,16 @@
 #include <GLG3D/VAR.h>
 #include <OgreMesh.h>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
 class ThumbnailGenerator;
+
+namespace RBX::Graphics {
+class Renderer;
+class Mesh;
+} // namespace RBX::Graphics
 
 namespace Ogre {
 class RbxSubMesh;
@@ -40,11 +46,14 @@ public:
 		bool m_subMeshDirty;
 		int m_sharedSubMeshIndex;
 		Ogre::SubMesh* m_subMesh;
+		std::shared_ptr<RBX::Graphics::Mesh> m_glMesh;
+		bool m_glMeshDirty;
 
 		Level();
 
 		Level(G3D::RenderDevice::Primitive primitive)
-			: primitive(primitive), m_subMeshDirty(true), m_sharedSubMeshIndex(-1), m_subMesh(nullptr)
+			: primitive(primitive), m_subMeshDirty(true), m_sharedSubMeshIndex(-1), m_subMesh(nullptr),
+			  m_glMeshDirty(true)
 		{
 		}
 
@@ -53,6 +62,7 @@ public:
 		void releaseSubMesh();
 		void makeHWSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box);
 		void makeSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box);
+		std::shared_ptr<RBX::Graphics::Mesh> getGLMesh(RBX::Graphics::Renderer* renderer);
 	};
 
 	using LevelRef = G3D::ReferenceCountedPointer<Level>;

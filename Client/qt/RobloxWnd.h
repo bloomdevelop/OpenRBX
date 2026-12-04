@@ -26,7 +26,11 @@ class VisualEngine;
 
 namespace RBX {
 class DataModel;
-}
+
+namespace Graphics {
+class Renderer;
+} // namespace Graphics
+} // namespace RBX
 
 class CRobloxWnd : public QWidget, public RBX::IRunView, public RBX::IMetric
 {
@@ -124,6 +128,7 @@ private:
 	std::unique_ptr<RBX::ViewBase> m_view;
 	std::unique_ptr<RBX::Adorn> m_adorn;
 	Ogre::VisualEngine* m_visualEngine;
+	std::unique_ptr<RBX::Graphics::Renderer> m_glRenderer;
 	bool m_created;
 #ifndef _WIN32
 	QTimer* m_frameTimer = nullptr;

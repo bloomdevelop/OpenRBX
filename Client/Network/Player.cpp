@@ -197,6 +197,10 @@ void Player::setCharacter(ModelInstance* value)
 		if (value) {
 			character = shared_from(value);
 			Notifier<Player, CharacterAdded>::raise(CharacterAdded(character.get()));
+			if (Humanoid* humanoid = character->findFirstChildOfType<Humanoid>()) {
+				characterDiedConnection =
+					Humanoid::event_Died.connect(humanoid, [this]() { onCharacterDied(); }, 10);
+			}
 			if (Players::frontendProcessing(this, false)) {
 				onCharacterChangedFrontend();
 			}
@@ -398,6 +402,29 @@ void Player::loadCharacter()
 	else {
 		workspace->moveToPoint(model.get(), G3D::Vector3(0.0f, 20.0f, 25.0f));
 	}
+}
+
+void Player::onCharacterDied()
+{
+	if (!Players::backendProcessing(this, true)) {
+		return;
+	}
+
+	// Died fires during the RunService step, so replace the character on a later heartbeat.
+	TimerService* timer = ServiceProvider::create<TimerService>(this);
+
+	if (!timer) {
+		return;
+	}
+
+	timer->delay(
+		[self = shared_from(this)]() {
+			if (Players::backendProcessing(self.get(), true)) {
+				self->loadCharacter();
+			}
+		},
+		5.0
+	);
 }
 
 void Player::setCharacterAppearance(const std::string& value)

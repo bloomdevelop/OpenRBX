@@ -8,6 +8,7 @@
 #include <OgreTextureManager.h>
 #include <algorithm>
 #include <cstdio>
+#include <rbxgraphics/Renderer.h>
 #include <sstream>
 #include <stdexcept>
 
@@ -34,6 +35,8 @@ public:
 	static float stripWidth();
 
 	G3D::ReferenceCountedPointer<G3D::Texture> resolve(G3D::RenderDevice* rd) override;
+
+	virtual std::shared_ptr<RBX::Graphics::Texture> resolveGL(RBX::Graphics::Renderer* renderer) override;
 };
 
 static int megaTextureCounter = 0;
@@ -109,6 +112,45 @@ G3D::ReferenceCountedPointer<G3D::Texture> MegaTextureProxy::resolve(G3D::Render
 	}
 
 	return texture;
+}
+
+std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(RBX::Graphics::Renderer* renderer)
+{
+	if (m_glTexture || !renderer) {
+		return m_glTexture;
+	}
+
+	unsigned int maxColors = std::min(numStrips, static_cast<unsigned int>(BrickColor::colorPalette().size()));
+	G3D::GImage image(filename, G3D::GImage::AUTODETECT);
+	G3D::GImage strip(image.width * numStrips, image.height, 3);
+
+	for (unsigned int i = 0; i < maxColors; ++i) {
+		G3D::Color3uint8 tint = BrickColor::colorPalette()[i].color3();
+		G3D::Color3uint8 table[256];
+		for (unsigned int j = 0; j < 256; ++j) {
+			table[j] = G3D::Color3uint8(j, j, j);
+			shadePixel(tint, table[j]);
+		}
+
+		for (int x = 0; x < image.width; ++x) {
+			for (int y = 0; y < image.height; ++y) {
+				const G3D::Color3uint8& source = image.pixel3(x, y);
+				G3D::Color3uint8& target = strip.pixel3(i * image.width + x, y);
+				target = table[source.r];
+			}
+		}
+	}
+
+	RBX::Graphics::TextureDesc desc;
+	desc.width = strip.width;
+	desc.height = strip.height;
+	desc.format = RBX::Graphics::TextureFormat::RGB8;
+	desc.pixels = strip.byte();
+	desc.generateMipmaps = true;
+	desc.repeat = true;
+	m_glTexture = renderer->createTexture(desc);
+	loaded = true;
+	return m_glTexture;
 }
 
 G3D::ReferenceCountedPointer<RenderNew::TextureProxy> MaterialFactory::getSurfacesTexture(G3D::Color3 tint)

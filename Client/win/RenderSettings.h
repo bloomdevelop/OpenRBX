@@ -26,6 +26,7 @@ public:
 		c_graphicsModeDirect3D,
 		c_graphicsModeOpenGL,
 		c_graphicsModeNoGraphics,
+		c_graphicsModeOpenGLNew,
 	};
 
 	enum FrameRateManagerMode

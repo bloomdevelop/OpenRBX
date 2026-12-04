@@ -8,10 +8,16 @@
 #include <GLG3D/Texture.h>
 #include <GLG3D/TextureManager.h>
 #include <OgreTexture.h>
+#include <memory>
 
 namespace G3D {
 class RenderDevice;
 }
+
+namespace RBX::Graphics {
+class Renderer;
+class Texture;
+} // namespace RBX::Graphics
 
 namespace RBX::RenderNew {
 
@@ -31,6 +37,7 @@ protected:
 	TextureProxyRef shadeTexture;
 	G3D::Color3 shadeColor;
 	Ogre::TexturePtr m_texture;
+	std::shared_ptr<RBX::Graphics::Texture> m_glTexture;
 
 	friend class RenderScene;
 
@@ -53,6 +60,9 @@ public:
 
 	virtual G3D::ReferenceCountedPointer<G3D::Texture> getIfResolved() const;
 	virtual G3D::ReferenceCountedPointer<G3D::Texture> resolve(G3D::RenderDevice* rd);
+
+	std::shared_ptr<RBX::Graphics::Texture> resolveGL(RBX::Graphics::Renderer* renderer) override;
+	std::shared_ptr<RBX::Graphics::Texture> getGLIfResolved() const { return m_glTexture; }
 
 	static void shadePixel(const G3D::Color3uint8& base, G3D::Color3uint8& lighting);
 

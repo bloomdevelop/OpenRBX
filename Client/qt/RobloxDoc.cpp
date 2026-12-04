@@ -245,10 +245,7 @@ void CRobloxDoc::createLocalPlayer()
 
 void CRobloxDoc::startLocalPlay()
 {
-	createLocalPlayer();
-
-	RBX::DataModel::Lock lock(dataModel());
-	dataModel()->create<RBX::RunService>()->run();
+	run();
 }
 
 RBX::VerbContainer* CRobloxDoc::verbContainer()
@@ -619,8 +616,8 @@ void CRobloxDoc::updateReset(CommandState& state)
 {
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
 	RBX::RunState runState = dataModel()->create<RBX::RunService>()->getRunState();
-	bool hasLocalPlayer = RBX::Network::Players::findLocalPlayer(dataModel().get()) != nullptr;
-	state.enabled = runState != RBX::RS_NORMAL && !hasLocalPlayer;
+	// Reset is only possible when run() captured the place before a local playtest.
+	state.enabled = runState != RBX::RS_NORMAL && m_resetState;
 }
 
 void CRobloxDoc::updateRun(CommandState& state)
@@ -797,6 +794,14 @@ void CRobloxDoc::reset()
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
 	if (dataModel()->create<RBX::RunService>()->getRunState() != RBX::RS_NORMAL) {
 		RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->reset();
+
+		// run() creates a local player; drop it before reloading the edit snapshot.
+		if (RBX::Network::Players* players = dataModel()->find<RBX::Network::Players>()) {
+			if (RBX::Network::Player* player = players->getLocalPlayer()) {
+				player->setParent(nullptr);
+			}
+		}
+
 		dataModel()->clearContents();
 		SerializerV2::load(m_resetState.get(), dataModel().get());
 		dataModel()->getWorkspace()->joinAllHack();

@@ -80,6 +80,7 @@ public:
 	static Weld* getGrip(const Instance*);
 	static const float walkSpeed();
 	static void renderWaypoint(Adorn* adorn, const G3D::Vector3& waypoint);
+	bool hasWalkToPoint(G3D::Vector3& worldPosition) const;
 
 	Body* getTorsoBody();
 	Body* getRootBody();
@@ -152,7 +153,6 @@ public:
 private:
 	void setState(State* state);
 	void checkForJointDeath();
-	bool hasWalkToPoint(G3D::Vector3& worldPosition) const;
 
 	bool shouldRender2d() const override;
 	bool shouldRender3dAdorn() const override;

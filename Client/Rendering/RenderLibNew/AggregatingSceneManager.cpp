@@ -6,6 +6,7 @@
 #include <G3D/System.h>
 #include <G3D/g3dmath.h>
 #include <algorithm>
+#include <rbxgraphics/GraphicsTypes.h>
 
 namespace RBX::RenderNew {
 
@@ -37,6 +38,20 @@ static bool isReasonable(const G3D::Vector3& v)
 	}
 
 	return true;
+}
+
+static void invalidateGLMesh(const G3D::ReferenceCountedPointer<Chunk>& chunk)
+{
+	G3D::ReferenceCountedPointer<Mesh> mesh = chunk->getMesh();
+	if (mesh.isNull()) {
+		return;
+	}
+
+	Mesh::LevelRef level = mesh->detailLevel(0.0f);
+	if (level.notNull()) {
+		level->m_glMesh.reset();
+		level->m_glMeshDirty = true;
+	}
 }
 
 bool AggregatingSceneManager::BucketKey::operator<(const BucketKey& that) const
@@ -142,6 +157,7 @@ void AggregatingSceneManager::deconstructAggregate(G3D::ReferenceCountedPointer<
 		++iter;
 	}
 
+	invalidateGLMesh(aggregate);
 	removeFromScene(aggregate);
 
 	aggregate->components.clear();
@@ -157,6 +173,7 @@ void AggregatingSceneManager::removeModel(const G3D::ReferenceCountedPointer<Chu
 		deconstructAggregate(aggr);
 	}
 
+	invalidateGLMesh(chunk);
 	removeFromScene(chunk);
 
 	dequeueSleepingChunk(chunk);
@@ -267,6 +284,7 @@ void AggregatingSceneManager::Bucket::optimize(AggregatingSceneManager& sceneMan
 				aggregateChunk->components.push_back(chunkToAggregate);
 				chunkToAggregate->aggregate = aggregateChunk;
 				RenderStats::aggregatedChunkCount++;
+				invalidateGLMesh(chunkToAggregate);
 				sceneManager.removeFromScene(chunkToAggregate);
 			}
 

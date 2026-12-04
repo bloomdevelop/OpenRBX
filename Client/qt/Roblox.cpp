@@ -886,6 +886,10 @@ bool CRobloxApp::initInstance(int argc, char** argv)
 				processShellCommand(commandLine);
 				return executeScripts(commandLine.scripts);
 			}
+			if (commandLine.play && !commandLine.no3D) {
+				playDocument();
+				return startPlayTest();
+			}
 			if (!commandLine.no3D) {
 				openStartPage();
 			}
