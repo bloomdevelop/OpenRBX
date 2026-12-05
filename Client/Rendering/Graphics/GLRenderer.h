@@ -19,7 +19,8 @@ public:
 	GLRenderer();
 	~GLRenderer() override;
 
-	bool attach(void* nativeParent, int width, int height) override;
+	bool attach(void* nativeParent, int width, int height, int samples = 0) override;
+	int samples() const override { return m_context.samples(); }
 	void shutdown() override;
 
 	void resize(int width, int height) override;
@@ -48,6 +49,7 @@ public:
 
 	void setSkyBox(const TextureRef& cubeMap) override;
 	void clearSkyBox() override;
+	void setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays) override;
 
 	void begin2D(int width, int height) override;
 	void end2D() override;
@@ -94,6 +96,21 @@ private:
 		Mat4 transform;
 		bool lines = false;
 		bool shadowOnly = false;
+		// Transient adornment geometry (drawTriangles/drawLines): kept on the
+		// CPU and streamed into one reusable buffer pair at draw time.
+		bool transient = false;
+		std::vector<Vertex> cpuVertices;
+		std::vector<std::uint32_t> cpuIndices;
+		float sortDistanceSq = 0.0f;
+	};
+
+	struct ShadowCaster
+	{
+		const PendingMesh* mesh = nullptr;
+		GLMesh* glMesh = nullptr;
+		float minX = 0.0f, maxX = 0.0f;
+		float minY = 0.0f, maxY = 0.0f;
+		float minZ = 0.0f, maxZ = 0.0f;
 	};
 
 	void createShaders();
@@ -101,10 +118,34 @@ private:
 	bool createShadows();
 	void destroyShadows();
 	void drawSky();
+	void drawCelestials();
+	void ensureCelestialMeshes();
 	void renderShadowPass();
+	void uploadFrameUniforms();
+	void createSceneFramebuffer();
+	void destroySceneFramebuffer();
 
 	MeshRef createMeshInternal(const MeshData& data, bool persistent);
 
+	// Cached GL state. Every setter is a no-op when the requested state is
+	// already current; invalidate after any direct glBind*/glUseProgram call.
+	enum class AttribLayout
+	{
+		Mesh,
+		Shadow,
+		Sky,
+		Sprite,
+	};
+	void invalidateStateCache();
+	void useProgramCached(unsigned int program);
+	void bindTextureCached(int unit, unsigned int target, unsigned int id);
+	void setArrayBuffer(unsigned int buffer);
+	void setElementBuffer(unsigned int buffer);
+	void setupAttribs(AttribLayout layout, unsigned int vertexBuffer);
+	void setDepthTest(bool enabled);
+	void setDepthWrite(bool enabled);
+	void setCullEnabled(bool enabled);
+	void setPolygonOffset(float factor, float units);
 	void applyBlendMode(BlendMode blend);
 	void drawIndexed(
 		unsigned int vertexBuffer, unsigned int indexBuffer, unsigned int indexCount, const Mat4& transform,
@@ -126,6 +167,11 @@ private:
 
 	unsigned int m_skyBox = 0;
 	TextureRef m_skyBoxTexture;
+	TextureRef m_sunTexture;
+	TextureRef m_moonTexture;
+	TextureRef m_sunRaysTexture;
+	MeshRef m_billboardMesh;
+	MeshRef m_starsMesh;
 	TextureRef m_whiteTextureRef;
 
 	std::vector<std::shared_ptr<GLMesh>> m_meshes;
@@ -144,6 +190,53 @@ private:
 	std::vector<PendingSprite> m_pendingSprites;
 	std::vector<PendingMesh> m_pendingMeshes;
 	bool m_inFrame = false;
+
+	// Scratch buffers reused every frame (cleared, never shrunk).
+	std::vector<ShadowCaster> m_shadowCasters;
+	std::vector<Mat4> m_shadowInstanceModels;
+	std::vector<Vertex> m_spriteVertices;
+	std::vector<std::uint32_t> m_spriteIndices;
+
+	// Streaming buffers for transient adornment geometry.
+	unsigned int m_streamVertexBuffer = 0;
+	unsigned int m_streamIndexBuffer = 0;
+
+	// Viewport set by beginFrame; restored by the shadow pass instead of
+	// querying GL_VIEWPORT.
+	int m_viewportWidth = 0;
+	int m_viewportHeight = 0;
+
+	// Internal scene resolution, capped so fragment-heavy passes fit the
+	// frame budget on integrated GPUs; the window framebuffer still gets
+	// the full window size and 2D draws at native resolution. 0 = no FBO.
+	unsigned int m_sceneFramebuffer = 0;
+	unsigned int m_sceneColorTexture = 0;
+	unsigned int m_sceneDepthTexture = 0;
+	int m_renderWidth = 0;
+	int m_renderHeight = 0;
+	int m_shadowFilterApplied = -1;
+
+	// Cached GL state (see invalidateStateCache).
+	unsigned int m_currentProgram = 0;
+	std::array<unsigned int, 3> m_boundTextureIds = {~0u, ~0u, ~0u};
+	std::array<unsigned int, 3> m_boundTextureTargets = {0, 0, 0};
+	int m_activeTextureUnit = -1;
+	unsigned int m_boundArrayBuffer = ~0u;
+	unsigned int m_boundElementBuffer = ~0u;
+	AttribLayout m_attribLayout = AttribLayout::Mesh;
+	unsigned int m_attribBuffer = 0;
+	bool m_attribStateValid = false;
+	bool m_depthTest = false;
+	bool m_depthTestValid = false;
+	bool m_depthWrite = false;
+	bool m_depthWriteValid = false;
+	bool m_cullEnabled = false;
+	bool m_cullValid = false;
+	float m_polygonOffsetFactor = 0.0f;
+	float m_polygonOffsetUnits = 0.0f;
+	bool m_polygonOffsetValid = false;
+	BlendMode m_blendMode = BlendMode::None;
+	bool m_blendValid = false;
 
 	Statistics m_statistics;
 };

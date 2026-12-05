@@ -37,6 +37,7 @@ private:
 	std::shared_ptr<DataModel> dataModel;
 	std::map<Instance*, RenderNew::Model*> models;
 	Signals::ScopedConnection lightingChangedConnection;
+	Signals::ScopedConnection renderSettingsChangedConnection;
 	Signals::ScopedConnection workspaceDescendentAddedConnection;
 	bool lightingValid;
 

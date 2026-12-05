@@ -94,6 +94,26 @@ public:
 	void setBevelMode(BevelMode value);
 	void setAntialiasingMode(AntialiasingMode value);
 	void setShadowMode(ShadowMode value);
+	int getShadowMapSize() const { return m_shadowMapSize; }
+	void setShadowMapSize(int value);
+	float getShadowBias() const { return m_shadowBias; }
+	void setShadowBias(float value);
+	float getShadowDistance() const { return m_shadowDistance; }
+	void setShadowDistance(float value);
+	bool getShadowFrustumFit() const { return m_shadowFrustumFit; }
+	void setShadowFrustumFit(bool value);
+	bool getShadowTexelSnap() const { return m_shadowTexelSnap; }
+	void setShadowTexelSnap(bool value);
+	int getShadowPcfQuality() const { return m_shadowPcfQuality; }
+	void setShadowPcfQuality(int value);
+	bool getShadowBetterBias() const { return m_shadowBetterBias; }
+	void setShadowBetterBias(bool value);
+	float getShadowSlopeBias() const { return m_shadowSlopeBias; }
+	void setShadowSlopeBias(float value);
+	float getShadowNormalBias() const { return m_shadowNormalBias; }
+	void setShadowNormalBias(float value);
+	int getShadowCascadeCount() const { return m_shadowCascadeCount; }
+	void setShadowCascadeCount(int value);
 	GraphicsMode getLatchedGraphicsMode();
 
 	GraphicsMode getGraphicsMode() const { return m_graphicsMode; }
@@ -113,6 +133,16 @@ public:
 	std::string m_profileName;
 	G3D::Vector2int16 m_fullscreenSize;
 	G3D::Vector2int16 m_windowSize;
+	int m_shadowMapSize;
+	float m_shadowBias;
+	float m_shadowDistance;
+	bool m_shadowFrustumFit;
+	bool m_shadowTexelSnap;
+	int m_shadowPcfQuality;
+	bool m_shadowBetterBias;
+	float m_shadowSlopeBias;
+	float m_shadowNormalBias;
+	int m_shadowCascadeCount;
 };
 
 extern CRenderSettings::GraphicsMode latchedGraphicsMode;

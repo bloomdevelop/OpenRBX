@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -29,6 +30,27 @@ int clampDimension(int size)
 	return std::clamp(size, 1, maxContextDimension);
 }
 
+// GL_SAMPLES_ARB; queried through the platform loader (GL 1.1 entry points are
+// not reliably returned by glXGetProcAddress everywhere, so no direct call).
+int querySamples()
+{
+#ifdef _WIN32
+	using GetIntegervProc = void(APIENTRY*)(unsigned int, int*);
+	auto getIntegerv =
+		reinterpret_cast<GetIntegervProc>(wglGetProcAddress("glGetIntegerv"));
+#else
+	using GetIntegervProc = void (*)(unsigned int, int*);
+	auto getIntegerv = reinterpret_cast<GetIntegervProc>(
+		glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glGetIntegerv")));
+#endif
+	if (!getIntegerv) {
+		return 0;
+	}
+	int samples = 0;
+	getIntegerv(0x80A9, &samples);
+	return samples < 0 ? 0 : samples;
+}
+
 } // namespace
 
 #ifdef _WIN32
@@ -52,6 +74,21 @@ void ensureWindowClass()
 	RegisterClassExW(&windowClass);
 	classRegistered = true;
 }
+
+// wgl_pixel_format tokens (wglext.h is not pulled in by windows.h alone).
+constexpr int wglDrawToWindowArb = 0x2001;
+constexpr int wglSupportOpenGLArb = 0x2010;
+constexpr int wglDoubleBufferArb = 0x2011;
+constexpr int wglPixelTypeArb = 0x2013;
+constexpr int wglTypeRgbaArb = 0x202B;
+constexpr int wglColorBitsArb = 0x2014;
+constexpr int wglAlphaBitsArb = 0x201B;
+constexpr int wglDepthBitsArb = 0x2022;
+constexpr int wglStencilBitsArb = 0x2023;
+constexpr int wglSampleBuffersArb = 0x2041;
+constexpr int wglSamplesArb = 0x2042;
+using ChoosePixelFormatArbProc =
+	BOOL(WINAPI*)(HDC, const int*, const FLOAT*, UINT, int*, UINT);
 } // namespace
 
 GLContext::GLContext() = default;
@@ -61,7 +98,7 @@ GLContext::~GLContext()
 	destroy();
 }
 
-bool GLContext::create(void* nativeParent, int width, int height, std::string& error)
+bool GLContext::create(void* nativeParent, int width, int height, int samples, std::string& error)
 {
 	destroy();
 
@@ -113,7 +150,28 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 	pixelFormat.cStencilBits = 8;
 	pixelFormat.iLayerType = PFD_MAIN_PLANE;
 
-	int format = ChoosePixelFormat(deviceContext, &pixelFormat);
+	int format = 0;
+	if (samples > 0) {
+		// Best effort only: fall through to the plain format when unavailable.
+		auto chooseArb = reinterpret_cast<ChoosePixelFormatArbProc>(
+			wglGetProcAddress("wglChoosePixelFormatARB"));
+		if (chooseArb) {
+			const int attributes[] = {
+				wglDrawToWindowArb, TRUE, wglSupportOpenGLArb, TRUE, wglDoubleBufferArb, TRUE,
+				wglPixelTypeArb, wglTypeRgbaArb, wglColorBitsArb, 24, wglAlphaBitsArb, 8,
+				wglDepthBitsArb, 24, wglStencilBitsArb, 8, wglSampleBuffersArb, TRUE,
+				wglSamplesArb, samples, 0,
+			};
+			int formats[1] = {0};
+			UINT numFormats = 0;
+			if (chooseArb(deviceContext, attributes, nullptr, 1, formats, &numFormats) && numFormats > 0) {
+				format = formats[0];
+			}
+		}
+	}
+	if (format == 0) {
+		format = ChoosePixelFormat(deviceContext, &pixelFormat);
+	}
 	if (format == 0 || !SetPixelFormat(deviceContext, format, &pixelFormat)) {
 		m_lastError = "No suitable OpenGL pixel format";
 		error = m_lastError;
@@ -121,7 +179,31 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 		return false;
 	}
 
-	HGLRC context = wglCreateContext(deviceContext);
+	// CreateContextAttribs is what RenderDoc (and other interceptors) hook;
+	// a temporary legacy context is needed to resolve the entry point.
+	constexpr int wglContextMajorVersionArb = 0x2091;
+	constexpr int wglContextMinorVersionArb = 0x2092;
+	constexpr int wglContextProfileMaskArb = 0x9126;
+	constexpr int wglCompatibilityProfileBitArb = 0x00000002;
+	using CreateContextAttribsProc = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+	HGLRC context = nullptr;
+	HGLRC tempContext = wglCreateContext(deviceContext);
+	if (tempContext && wglMakeCurrent(deviceContext, tempContext)) {
+		auto createAttribs = reinterpret_cast<CreateContextAttribsProc>(
+			wglGetProcAddress("wglCreateContextAttribsARB"));
+		if (createAttribs) {
+			const int attribs[] = {
+				wglContextMajorVersionArb, 4, wglContextMinorVersionArb, 6,
+				wglContextProfileMaskArb, wglCompatibilityProfileBitArb, 0,
+			};
+			context = createAttribs(deviceContext, nullptr, attribs);
+		}
+		wglMakeCurrent(nullptr, nullptr);
+		wglDeleteContext(tempContext);
+	}
+	if (!context) {
+		context = wglCreateContext(deviceContext);
+	}
 	if (!context || !wglMakeCurrent(deviceContext, context)) {
 		m_lastError = "Could not create the OpenGL context";
 		error = m_lastError;
@@ -140,11 +222,13 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 		return false;
 	}
 
+	m_samples = querySamples();
 	return true;
 }
 
 void GLContext::destroy()
 {
+	m_samples = 0;
 	if (m_context) {
 		if (wglGetCurrentContext() == static_cast<HGLRC>(m_context)) {
 			wglMakeCurrent(nullptr, nullptr);
@@ -167,7 +251,7 @@ void GLContext::destroy()
 
 void GLContext::makeCurrent()
 {
-	if (!m_deviceContext || !m_context) {
+	if (!m_deviceContext || !m_context || isCurrent()) {
 		return;
 	}
 	if (!wglMakeCurrent(static_cast<HDC>(m_deviceContext), static_cast<HGLRC>(m_context))) {
@@ -211,7 +295,7 @@ GLContext::~GLContext()
 	destroy();
 }
 
-bool GLContext::create(void* nativeParent, int width, int height, std::string& error)
+bool GLContext::create(void* nativeParent, int width, int height, int samples, std::string& error)
 {
 	destroy();
 
@@ -233,34 +317,34 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 	}
 	m_display = display;
 
-	int attributes[] = {
-		GLX_X_RENDERABLE,
-		True,
-		GLX_DRAWABLE_TYPE,
-		GLX_WINDOW_BIT,
-		GLX_RENDER_TYPE,
-		GLX_RGBA_BIT,
-		GLX_X_VISUAL_TYPE,
-		GLX_TRUE_COLOR,
-		GLX_RED_SIZE,
-		8,
-		GLX_GREEN_SIZE,
-		8,
-		GLX_BLUE_SIZE,
-		8,
-		GLX_ALPHA_SIZE,
-		8,
-		GLX_DEPTH_SIZE,
-		24,
-		GLX_STENCIL_SIZE,
-		8,
-		GLX_DOUBLEBUFFER,
-		True,
-		None,
+	// GLX_SAMPLE_BUFFERS_ARB / GLX_SAMPLES_ARB (glxext tokens, not in glx.h).
+	constexpr int glxSampleBuffersArb = 0x186a;
+	constexpr int glxSamplesArb = 0x186b;
+	std::vector<int> attributes = {
+		GLX_X_RENDERABLE, True, GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT, GLX_RENDER_TYPE, GLX_RGBA_BIT,
+		GLX_X_VISUAL_TYPE, GLX_TRUE_COLOR, GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8,
+		GLX_ALPHA_SIZE, 8, GLX_DEPTH_SIZE, 24, GLX_STENCIL_SIZE, 8, GLX_DOUBLEBUFFER, True,
 	};
+	if (samples > 0) {
+		attributes.push_back(glxSampleBuffersArb);
+		attributes.push_back(True);
+		attributes.push_back(glxSamplesArb);
+		attributes.push_back(samples);
+	}
+	attributes.push_back(None);
 
 	int configCount = 0;
-	GLXFBConfig* configs = glXChooseFBConfig(display, DefaultScreen(display), attributes, &configCount);
+	GLXFBConfig* configs = glXChooseFBConfig(display, DefaultScreen(display), attributes.data(), &configCount);
+	if ((!configs || configCount == 0) && samples > 0) {
+		// No multisampled config: retry plain rather than failing context creation.
+		samples = 0;
+		attributes = {
+			GLX_X_RENDERABLE, True, GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT, GLX_RENDER_TYPE, GLX_RGBA_BIT,
+			GLX_X_VISUAL_TYPE, GLX_TRUE_COLOR, GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8,
+			GLX_ALPHA_SIZE, 8, GLX_DEPTH_SIZE, 24, GLX_STENCIL_SIZE, 8, GLX_DOUBLEBUFFER, True, None,
+		};
+		configs = glXChooseFBConfig(display, DefaultScreen(display), attributes.data(), &configCount);
+	}
 	if (!configs || configCount == 0) {
 		m_lastError = "No suitable GLX framebuffer configuration";
 		error = m_lastError;
@@ -322,7 +406,24 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 	XMapWindow(display, m_window);
 	XSync(display, False);
 
-	m_context = glXCreateNewContext(display, config, GLX_RGBA_TYPE, nullptr, True);
+	// CreateContextAttribs is what RenderDoc (and other interceptors) hook.
+	constexpr int glxContextMajorVersionArb = 0x2091;
+	constexpr int glxContextMinorVersionArb = 0x2092;
+	constexpr int glxContextProfileMaskArb = 0x9126;
+	constexpr int glxCompatibilityProfileBitArb = 0x00000002;
+	using CreateContextAttribsProc = GLXContext (*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
+	auto createAttribs = reinterpret_cast<CreateContextAttribsProc>(
+		glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXCreateContextAttribsARB")));
+	if (createAttribs) {
+		const int attribs[] = {
+			glxContextMajorVersionArb, 4, glxContextMinorVersionArb, 6,
+			glxContextProfileMaskArb, glxCompatibilityProfileBitArb, None,
+		};
+		m_context = createAttribs(display, config, nullptr, True, attribs);
+	}
+	if (!m_context) {
+		m_context = glXCreateNewContext(display, config, GLX_RGBA_TYPE, nullptr, True);
+	}
 	if (!m_context) {
 		m_lastError = "Could not create the OpenGL context";
 		error = m_lastError;
@@ -349,11 +450,13 @@ bool GLContext::create(void* nativeParent, int width, int height, std::string& e
 		return false;
 	}
 
+	m_samples = querySamples();
 	return true;
 }
 
 void GLContext::destroy()
 {
+	m_samples = 0;
 	Display* display = static_cast<Display*>(m_display);
 	if (!display) {
 		return;
@@ -390,7 +493,7 @@ void GLContext::destroy()
 
 void GLContext::makeCurrent()
 {
-	if (!m_display || !m_context || !m_drawable) {
+	if (!m_display || !m_context || !m_drawable || isCurrent()) {
 		return;
 	}
 	if (!glXMakeCurrent(

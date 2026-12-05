@@ -338,7 +338,7 @@ std::string DataModel::evaluate(const std::string& valueName) const
 		return StringConverter<float>::convertToString(getSimTime());
 	}
 	if (valueName == "FPS") {
-		return G3D::format("%.3g", timeState->fpsStopwatch.smoothFPS());
+		return G3D::format("%.3g", timeState->getFPS());
 	}
 	if (valueName == "simDC") {
 		return report(timeState->simulationStopwatch);

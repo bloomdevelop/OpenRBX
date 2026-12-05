@@ -25,7 +25,10 @@ public:
 	 On X11 @p nativeParent is the parent X window id; on Windows it is the
 	 parent HWND. Returns false if a context could not be created.
 	 */
-	virtual bool attach(void* nativeParent, int width, int height) = 0;
+	virtual bool attach(void* nativeParent, int width, int height, int samples = 0) = 0;
+
+	/** MSAA samples actually obtained at attach, 0 when unavailable. */
+	virtual int samples() const { return 0; }
 
 	virtual void shutdown() = 0;
 
@@ -83,6 +86,9 @@ public:
 	 */
 	virtual void setSkyBox(const TextureRef& cubeMap) = 0;
 	virtual void clearSkyBox() = 0;
+
+	/** Sun/moon/sun-rays billboard textures; nulls disable the corresponding body. */
+	virtual void setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays) {}
 
 	// ---------------------------------------------------------------------
 	// 2D overlay. Coordinates are pixels with the origin in the top left and

@@ -88,8 +88,7 @@ class RenderFrame
 public:
 	RenderFrame(RBX::DataModel* dataModel)
 	{
-		dataModel->timeState->fpsStopwatch.tick();
-		dataModel->timeState->fpsStopwatch.tock();
+		dataModel->timeState->frame();
 
 		if (RBX::RunService* runService = dataModel->find<RBX::RunService>()) {
 			RBX::FrameInterpolator::beginRender(
@@ -636,6 +635,7 @@ void CRobloxWnd::OnTimer(unsigned nIDEvent)
 
 void CRobloxWnd::createRbxGfx(int cx, int cy)
 {
+	bool fellBackFromGL = false;
 	if (m_graphicsMode == CRenderSettings::c_graphicsModeOpenGLNew) {
 		m_glRenderer.reset(RBX::Graphics::createRenderer());
 		if (!m_glRenderer) {
@@ -649,14 +649,50 @@ void CRobloxWnd::createRbxGfx(int cx, int cy)
 		}
 		cx = std::max(cx, 1);
 		cy = std::max(cy, 1);
-		if (!m_glRenderer->attach(reinterpret_cast<void*>(winId()), cx, cy)) {
-			m_glRenderer.reset();
-			throw std::runtime_error("Graphics failed to initialize: OpenGL context creation failed");
+
+		int videoMemory = Ogre::getVideoMemorySize();
+		int samples = 0;
+		switch (CRenderSettings::singleton().m_antialiasingMode) {
+		case CRenderSettings::c_antialiasingModeAutomatic:
+			samples = videoMemory >= 100000000 ? 4 : 0;
+			break;
+		case CRenderSettings::c_antialiasingModeOn:
+			samples = 4;
+			break;
+		default:
+			break;
 		}
 
-		bool bevels = CRenderSettings::singleton().m_bevelMode != CRenderSettings::c_bevelModeOff;
-		RBX::ViewNew::setBevelsEnabled(bevels);
-		return;
+		if (!m_glRenderer->attach(reinterpret_cast<void*>(winId()), cx, cy, samples)) {
+			m_glRenderer.reset();
+			if (m_fallbackCount > 0) {
+				throw std::runtime_error("Graphics failed to initialize: OpenGL context creation failed");
+			}
+			// Session fallback into the OGRE path below; its catch cascades to G3D.
+			RBX::StandardOut::singleton()->print(
+				RBX::MESSAGE_WARNING, "OpenGL (new renderer) failed to initialize. Trying OGRE."
+			);
+			m_fallbackCount++;
+			fellBackFromGL = true;
+			m_graphicsMode = rbxGfxGraphicsMode;
+		}
+		else {
+			// No software-vertex-processing gate: the GL path always runs shaders.
+			bool bevels;
+			switch (CRenderSettings::singleton().m_bevelMode) {
+			case CRenderSettings::c_bevelModeAutomatic:
+				bevels = videoMemory >= 100000000;
+				break;
+			case CRenderSettings::c_bevelModeOn:
+				bevels = true;
+				break;
+			default:
+				bevels = false;
+				break;
+			}
+			RBX::ViewNew::setBevelsEnabled(bevels);
+			return;
+		}
 	}
 
 #ifdef _WIN32
@@ -708,7 +744,7 @@ void CRobloxWnd::createRbxGfx(int cx, int cy)
 		);
 	}
 	catch (std::exception& e) {
-		if (m_fallbackCount == 0 && CRenderSettings::singleton().getLatchedGraphicsMode() == 1) {
+		if ((m_fallbackCount == 0 && CRenderSettings::singleton().getLatchedGraphicsMode() == 1) || fellBackFromGL) {
 			m_fallbackCount++;
 			RBX::StandardOut::singleton()->print(
 				RBX::MESSAGE_WARNING, "Direct3D error: \"%s\". Trying OpenGL stable.", e.what()
@@ -1130,16 +1166,14 @@ bool CRobloxWnd::renderIdle(double& wait)
 		}
 
 		active = true;
-		if (RBX::getRealTime() < RBX::FrameInterpolator::getNextStepTime()) {
-			RBX::FrameInterpolator::setExtraFrame(true);
+		// Render every vsync: waiting for the 30 Hz sim step here stalls presentation
+		// when the sim thread is late, producing dropped frames. Interpolation clamps.
 #ifdef _WIN32
-			RedrawWindow(reinterpret_cast<HWND>(window->winId()), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+		RedrawWindow(reinterpret_cast<HWND>(window->winId()), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
 #else
-			window->repaint();
+		window->repaint();
 #endif
-			RBX::FrameInterpolator::setExtraFrame(false);
-			rendered = true;
-		}
+		rendered = true;
 	}
 
 	wait = 0.0;
@@ -1159,7 +1193,11 @@ std::string CRobloxWnd::getMetric(const std::string& metric) const
 
 	if (metric == "FRM") {
 		if (!m_visualEngine) {
-			return "N/A";
+			// The custom renderer has no FrameRateManager to report.
+			return m_glRenderer &&
+					CRenderSettings::singleton().m_frameRateManagerMode == CRenderSettings::c_frameRateManagerModeOff
+				? "Off"
+				: "N/A";
 		}
 		if (!Ogre::frameRateManagerEnabled && m_visualEngine->m_frameRateManager.getFrameCount() < 30) {
 			return "Off";
@@ -1191,6 +1229,9 @@ std::string CRobloxWnd::getMetric(const std::string& metric) const
 
 	if (metric == "Shadows") {
 		if (!m_visualEngine) {
+			if (m_glRenderer) {
+				return RBX::ViewBase::getShadowsEnabled() ? "On" : "Off";
+			}
 			return "?";
 		}
 		if (!RBX::ViewBase::getShadowsEnabled()) {
@@ -1203,6 +1244,9 @@ std::string CRobloxWnd::getMetric(const std::string& metric) const
 
 	if (metric == "antiAliasing") {
 		if (!m_visualEngine) {
+			if (m_glRenderer) {
+				return m_glRenderer->samples() > 0 ? "On" : "Off";
+			}
 			return "N/A";
 		}
 		std::string result;
@@ -1218,7 +1262,7 @@ std::string CRobloxWnd::getMetric(const std::string& metric) const
 	}
 
 	if (metric == "bevels") {
-		if (!m_visualEngine) {
+		if (!m_visualEngine && !m_glRenderer) {
 			return "N/A";
 		}
 		return RBX::ViewNew::getBevelsEnabled() ? "On" : "Off";
@@ -1229,11 +1273,11 @@ std::string CRobloxWnd::getMetric(const std::string& metric) const
 	}
 
 	if (metric == "GfxTime") {
-		if (!m_visualEngine) {
+		if (!m_visualEngine && !m_glRenderer) {
 			return "?";
 		}
 		float ms;
-		if (Ogre::frameRateManagerEnabled) {
+		if (m_visualEngine && Ogre::frameRateManagerEnabled) {
 			if (m_visualEngine->m_frameRateManager.getFrameCount() == 0) {
 				return "??";
 			}

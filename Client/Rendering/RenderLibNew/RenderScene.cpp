@@ -208,7 +208,8 @@ void RenderScene::setThrottle(float t, float m, bool s, float c)
 {
 	t = G3D::clamp(t, 0.0f, 100.0f);
 
-	if (t != shadingQuality || m != meshDetail || s != shadows || c != cameraDistance) {
+	// EffectSettings::update ignores cameraDistance, so it must not trigger a rebuild.
+	if (t != shadingQuality || m != meshDetail || s != shadows) {
 		shadingQuality = t;
 		meshDetail = m;
 		cameraDistance = c;
@@ -371,6 +372,27 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 	light.shadowNormalBias = glShadowNormalBias;
 	light.shadowCascadeCount = glShadowCascadeCount;
 
+	// Celestial bodies, mirroring RbxSky::updateSun/updateMoon.
+	const G3D::LightingParameters& skyParametersRef = desiredSkyParameters;
+	const G3D::Vector3& sunPosition =
+		skyParametersRef.physicallyCorrect ? skyParametersRef.trueSunPosition : skyParametersRef.sunPosition;
+	G3D::Color3 sunColour = skyParametersRef.emissiveScale * 0.8f;
+	if (sunPosition.y < 0.0f) {
+		sunColour *= std::max(0.0f, (0.1f + sunPosition.y) * 10.0f);
+	}
+	light.sunPosition = RBX::Graphics::Vec3(sunPosition.x, sunPosition.y, sunPosition.z);
+	light.sunTint = RBX::Graphics::Color4(sunColour.r, sunColour.g, sunColour.b, 1.0f);
+	if (sunPosition.x > 0.0f && sunPosition.y >= -0.1f) {
+		const float rays = std::clamp(1.0f - sunPosition.y * 2.0f / std::sqrt(2.0f), 0.0f, 1.0f);
+		light.sunRaysAlpha = rays * 0.256f;
+	}
+	const G3D::Vector3& moonPosition =
+		skyParametersRef.physicallyCorrect ? skyParametersRef.trueMoonPosition : skyParametersRef.moonPosition;
+	light.moonPosition = RBX::Graphics::Vec3(moonPosition.x, moonPosition.y, moonPosition.z);
+	light.moonBrightness = std::max(0.0f, std::min(1.0f - skyParametersRef.skyAmbient.g + 0.1f, 1.0f));
+	light.starsVisible = skyParametersRef.moonPosition.y > -0.3f;
+	light.sunAngularSize = glSunAngularSize;
+
 	renderer->beginFrame(graphicsCamera, light);
 
 	for (int i = 0; i < chunkArray.size(); ++i) {
@@ -430,6 +452,9 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		graphicsMaterial.depthWrite = transparency <= 0.0f;
 		graphicsMaterial.depthTest = true;
 		graphicsMaterial.polygonOffset = chunk->polygonOffset * 10.0f;
+		graphicsMaterial.specular = materialLevel->specular();
+		graphicsMaterial.shininess = materialLevel->shiny();
+		graphicsMaterial.reflect = materialLevel->reflect();
 
 		bool textureHasAlpha = graphicsMaterial.texture && graphicsMaterial.texture->hasAlpha();
 		if (transparency > 0.0f) {

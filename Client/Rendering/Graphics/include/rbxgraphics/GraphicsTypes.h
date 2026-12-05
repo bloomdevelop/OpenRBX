@@ -251,7 +251,17 @@ struct Light
 	Color4 ambientTop = Color4(0.4f, 0.4f, 0.4f, 1.0f);
 	Color4 ambientBottom = Color4(0.2f, 0.2f, 0.2f, 1.0f);
 
-	// Shadow settings are carried from the Lighting instance through the renderer.
+	// Celestial bodies, filled from sky parameters like OGRE's RbxSky.
+	Vec3 sunPosition = Vec3(0.0f, 1.0f, 0.0f);
+	Color4 sunTint = Color4(1.0f, 1.0f, 1.0f, 1.0f);
+	float sunRaysAlpha = 0.0f;
+	Vec3 moonPosition = Vec3(0.0f, -1.0f, 0.0f);
+	float moonBrightness = 0.0f;
+	bool starsVisible = false;
+	float sunAngularSize = 21.0f; // degrees
+
+	// ShadowsEnabled comes from the Lighting instance; the tuning below is client
+	// RenderSettings, carried through the renderer.
 	bool shadowsEnabled = true;
 	int shadowMapSize = 2048;      // square depth texture resolution
 	float shadowBias = 0.0005f;    // depth bias in normalized light-space depth
@@ -336,6 +346,9 @@ struct Material
 	bool doubleSided = false;
 	bool alphaTest = false;
 	float polygonOffset = 0.0f;
+	float specular = 0.0f;
+	float shininess = 0.0f;
+	float reflect = 0.0f;
 };
 
 class Texture

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 
 namespace RBX {
 
@@ -127,6 +128,10 @@ void RunService::runProc(std::shared_ptr<DataModel> dataModel)
 			stepCount++;
 			stepTime = desiredTime;
 		}
+
+		// When the sim is behind it steps back-to-back under the DataModel lock;
+		// yield so the GUI thread can render before the next vsync.
+		std::this_thread::yield();
 
 		desiredTime += framePeriod;
 	}

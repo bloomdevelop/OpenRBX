@@ -21,7 +21,7 @@ public:
 	GLContext(const GLContext&) = delete;
 	GLContext& operator=(const GLContext&) = delete;
 
-	bool create(void* nativeParent, int width, int height, std::string& error);
+	bool create(void* nativeParent, int width, int height, int samples, std::string& error);
 	void destroy();
 
 	void makeCurrent();
@@ -30,6 +30,7 @@ public:
 
 	int width() const { return m_width; }
 	int height() const { return m_height; }
+	int samples() const { return m_samples; }
 
 	bool isCurrent() const;
 
@@ -38,6 +39,7 @@ public:
 private:
 	int m_width = 0;
 	int m_height = 0;
+	int m_samples = 0;
 	std::string m_lastError;
 
 #ifdef _WIN32

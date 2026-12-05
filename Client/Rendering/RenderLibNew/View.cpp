@@ -5,6 +5,7 @@
 #include "MaterialFactory.h"
 #include "PBBMesh.h"
 #include "Part.h"
+#include "RenderSettings.h"
 #include "SphereMesh.h"
 #include "appdraw/RbxSceneManager.h"
 #include "appdraw/RbxSky.h"
@@ -133,6 +134,7 @@ void View::suppressSkybox()
 
 	if (renderer) {
 		renderer->clearSkyBox();
+		renderer->setCelestialTextures(nullptr, nullptr, nullptr);
 		m_skyBoxGL.reset();
 		m_skyBoxValid = true;
 	}
@@ -510,6 +512,12 @@ void View::loadSkyBoxGL()
 
 	m_skyBoxGL = renderer->createTextureCube(faces);
 	renderer->setSkyBox(m_skyBoxGL);
+	renderer->setCelestialTextures(
+		renderer->loadTexture(skyFolder + "sun.jpg", false, false),
+		renderer->loadTexture(skyFolder + "moon.jpg", false, false),
+		renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false)
+	);
+	renderLibScene->setSunAngularSize(21.0f);
 }
 
 void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky)
@@ -535,6 +543,13 @@ void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky)
 
 	m_skyBoxGL = renderer->createTextureCube(faces);
 	renderer->setSkyBox(m_skyBoxGL);
+	const std::string skyFolder = RBX::Sky::assetFolder();
+	renderer->setCelestialTextures(
+		renderer->loadTexture(skyFolder + "sun.jpg", false, false),
+		renderer->loadTexture(skyFolder + "moon.jpg", false, false),
+		renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false)
+	);
+	renderLibScene->setSunAngularSize(proceduralSky->sunSize * 750.0f);
 }
 
 void View::updateLightingGL()
@@ -577,12 +592,13 @@ void View::updateLightingGL()
 		lighting->getAmbientBottom()
 	);
 	renderLibScene->colorClearValue = lighting->getClearColor();
+	const CRenderSettings& settings = CRenderSettings::singleton();
 	renderLibScene->setShadowSettings(
-		lighting->getShadowsEnabled(), lighting->getShadowMapSize(), lighting->getShadowBias(),
-		lighting->getShadowDistance(), lighting->getShadowFrustumFit(),
-		lighting->getShadowTexelSnap(), lighting->getShadowPcfQuality(),
-		lighting->getShadowBetterBias(), lighting->getShadowSlopeBias(),
-		lighting->getShadowNormalBias(), lighting->getShadowCascadeCount()
+		lighting->getShadowsEnabled() && RBX::ViewBase::getShadowsEnabled(), settings.getShadowMapSize(),
+		settings.getShadowBias(),
+		settings.getShadowDistance(), settings.getShadowFrustumFit(), settings.getShadowTexelSnap(),
+		settings.getShadowPcfQuality(), settings.getShadowBetterBias(), settings.getShadowSlopeBias(),
+		settings.getShadowNormalBias(), settings.getShadowCascadeCount()
 	);
 	lightingValid = true;
 }
@@ -612,6 +628,11 @@ View::View(std::shared_ptr<DataModel> dataModel)
 	Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
 	lightingChangedConnection = Lighting::event_LightingChanged.connect(
 		lighting, [this](bool updateSkybox) { invalidateLighting(updateSkybox); }, 10
+	);
+	renderSettingsChangedConnection = Instance::event_propertyChanged.connect(
+		&CRenderSettings::singleton(),
+		[this](const Reflection::PropertyDescriptor*) { invalidateLighting(false); },
+		10
 	);
 
 	dataModel->getWorkspace()->visitDescendents([this](const std::shared_ptr<Instance>& descendent) {

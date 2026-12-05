@@ -637,7 +637,7 @@ void CRobloxDoc::updateFpsIndicator(CommandState& state)
 		}
 		else {
 			char text[32];
-			std::snprintf(text, sizeof(text), "%.3gfps", dataModel()->timeState->fpsStopwatch.smoothFPS());
+			std::snprintf(text, sizeof(text), "%.3gfps", dataModel()->timeState->getFPS());
 			state.text = text;
 		}
 	}

@@ -58,7 +58,7 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 	try {
 		if (!shadeTexture.isNull()) {
 			G3D::GImage image(shadeTexture->filename, G3D::GImage::AUTODETECT);
-			if (image.channels == 3) {
+			if (image.channels == 3 || image.channels == 4) {
 				G3D::Color3uint8 colorTable[256];
 				for (int i = 0; i < 256; ++i) {
 					colorTable[i] = G3D::Color3uint8(i, i, i);
@@ -67,15 +67,26 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 
 				for (int y = 0; y < image.height; ++y) {
 					for (int x = 0; x < image.width; ++x) {
-						G3D::Color3uint8& pixel = image.pixel3(x, y);
-						pixel = colorTable[pixel.r];
+						if (image.channels == 3) {
+							G3D::Color3uint8& pixel = image.pixel3(x, y);
+							pixel = colorTable[pixel.r];
+						}
+						else {
+							// Shade RGB from the red channel like the OGRE path, keep alpha.
+							G3D::Color4uint8& pixel = image.pixel4(x, y);
+							const G3D::Color3uint8 shaded = colorTable[pixel.r];
+							pixel.r = shaded.r;
+							pixel.g = shaded.g;
+							pixel.b = shaded.b;
+						}
 					}
 				}
 
 				RBX::Graphics::TextureDesc desc;
 				desc.width = image.width;
 				desc.height = image.height;
-				desc.format = RBX::Graphics::TextureFormat::RGB8;
+				desc.format =
+					image.channels == 4 ? RBX::Graphics::TextureFormat::RGBA8 : RBX::Graphics::TextureFormat::RGB8;
 				// GImage rows are top-down, as in resolve()'s Ogre path; no vertical flip.
 				desc.pixels = image.byte();
 				desc.generateMipmaps = true;
@@ -83,7 +94,6 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 				m_glTexture = renderer->createTexture(desc);
 			}
 			else {
-				// pixel3()/RGB8 shading only fits RGB data; keep 4-channel files unshaded.
 				m_glTexture = renderer->loadTexture(shadeTexture->filename, true, true);
 			}
 		}
@@ -94,10 +104,12 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 		if (m_glTexture) {
 			root = nullptr;
 			shadeTexture = nullptr;
-			loaded = true;
 		}
+		// Terminal either way, like resolve(): retrying a missing file every frame is a load storm.
+		loaded = true;
 	}
 	catch (const std::exception& e) {
+		loaded = true;
 		StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load texture %s: %s", filename.c_str(), e.what());
 	}
 

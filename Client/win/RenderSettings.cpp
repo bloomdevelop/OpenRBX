@@ -4,6 +4,7 @@
 #include "renderlib/AggregatingSceneManager.h"
 
 #include <GLG3D/DXCaps.h>
+#include <algorithm>
 
 const float defaultMinShadingQuality = 20.0f;
 const float defaultMaxShadingQuality = 20.0f;
@@ -34,6 +35,46 @@ static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::Bev
 
 static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::ShadowMode> prop_Shadow(
 	"Shadow", "General", &CRenderSettings::getShadowMode, &CRenderSettings::setShadowMode
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, int> prop_ShadowMapSize(
+	"ShadowMapSize", "Shadow", &CRenderSettings::getShadowMapSize, &CRenderSettings::setShadowMapSize
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, float> prop_ShadowBias(
+	"ShadowBias", "Shadow", &CRenderSettings::getShadowBias, &CRenderSettings::setShadowBias
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, float> prop_ShadowDistance(
+	"ShadowDistance", "Shadow", &CRenderSettings::getShadowDistance, &CRenderSettings::setShadowDistance
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, bool> prop_ShadowFrustumFit(
+	"ShadowFrustumFit", "Shadow", &CRenderSettings::getShadowFrustumFit, &CRenderSettings::setShadowFrustumFit
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, bool> prop_ShadowTexelSnap(
+	"ShadowTexelSnap", "Shadow", &CRenderSettings::getShadowTexelSnap, &CRenderSettings::setShadowTexelSnap
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, int> prop_ShadowPcfQuality(
+	"ShadowPcfQuality", "Shadow", &CRenderSettings::getShadowPcfQuality, &CRenderSettings::setShadowPcfQuality
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, int> prop_ShadowCascadeCount(
+	"ShadowCascadeCount", "Shadow", &CRenderSettings::getShadowCascadeCount, &CRenderSettings::setShadowCascadeCount
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, bool> prop_ShadowBetterBias(
+	"ShadowBetterBias", "Shadow", &CRenderSettings::getShadowBetterBias, &CRenderSettings::setShadowBetterBias
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, float> prop_ShadowSlopeBias(
+	"ShadowSlopeBias", "Shadow", &CRenderSettings::getShadowSlopeBias, &CRenderSettings::setShadowSlopeBias
+);
+
+static RBX::Reflection::PropDescriptor<CRenderSettings, float> prop_ShadowNormalBias(
+	"ShadowNormalBias", "Shadow", &CRenderSettings::getShadowNormalBias, &CRenderSettings::setShadowNormalBias
 );
 
 static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::AntialiasingMode> prop_Antialiasing(
@@ -185,7 +226,9 @@ CRenderSettings::CRenderSettings()
 	  m_frameRateManagerMode(c_frameRateManagerModeAutomatic), m_minShadingQuality(defaultMinShadingQuality),
 	  m_maxShadingQuality(defaultMaxShadingQuality), m_minMeshDetail(defaultMinMeshDetail),
 	  m_maxMeshDetail(defaultMaxMeshDetail), m_delaySwapBuffer(true), m_fullscreenSize(defaultFullscreenSize()),
-	  m_windowSize(defaultWindowSize)
+	  m_windowSize(defaultWindowSize), m_shadowMapSize(1024), m_shadowBias(0.0005f), m_shadowDistance(200.0f),
+	  m_shadowFrustumFit(true), m_shadowTexelSnap(true), m_shadowPcfQuality(2), m_shadowBetterBias(true),
+	  m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f), m_shadowCascadeCount(4)
 {
 	setName("Rendering");
 	RBX::Render::AggregatingSceneManager::aggregationSize = 1;
@@ -315,6 +358,92 @@ void CRenderSettings::setShadowMode(ShadowMode value)
 			RBX::ViewBase::getShadowsEnabled() = enabled;
 			raisePropertyChanged(prop_Shadow);
 		}
+	}
+}
+
+void CRenderSettings::setShadowMapSize(int value)
+{
+	value = std::clamp(value, 256, 4096);
+	if (value != m_shadowMapSize) {
+		m_shadowMapSize = value;
+		raisePropertyChanged(prop_ShadowMapSize);
+	}
+}
+
+void CRenderSettings::setShadowBias(float value)
+{
+	if (value != m_shadowBias) {
+		m_shadowBias = value;
+		raisePropertyChanged(prop_ShadowBias);
+	}
+}
+
+void CRenderSettings::setShadowDistance(float value)
+{
+	value = std::max(value, 1.0f);
+	if (value != m_shadowDistance) {
+		m_shadowDistance = value;
+		raisePropertyChanged(prop_ShadowDistance);
+	}
+}
+
+void CRenderSettings::setShadowFrustumFit(bool value)
+{
+	if (value != m_shadowFrustumFit) {
+		m_shadowFrustumFit = value;
+		raisePropertyChanged(prop_ShadowFrustumFit);
+	}
+}
+
+void CRenderSettings::setShadowTexelSnap(bool value)
+{
+	if (value != m_shadowTexelSnap) {
+		m_shadowTexelSnap = value;
+		raisePropertyChanged(prop_ShadowTexelSnap);
+	}
+}
+
+void CRenderSettings::setShadowPcfQuality(int value)
+{
+	value = std::clamp(value, 0, 3);
+	if (value != m_shadowPcfQuality) {
+		m_shadowPcfQuality = value;
+		raisePropertyChanged(prop_ShadowPcfQuality);
+	}
+}
+
+void CRenderSettings::setShadowBetterBias(bool value)
+{
+	if (value != m_shadowBetterBias) {
+		m_shadowBetterBias = value;
+		raisePropertyChanged(prop_ShadowBetterBias);
+	}
+}
+
+void CRenderSettings::setShadowSlopeBias(float value)
+{
+	value = std::clamp(value, 0.0f, 0.02f);
+	if (value != m_shadowSlopeBias) {
+		m_shadowSlopeBias = value;
+		raisePropertyChanged(prop_ShadowSlopeBias);
+	}
+}
+
+void CRenderSettings::setShadowNormalBias(float value)
+{
+	value = std::clamp(value, 0.0f, 0.5f);
+	if (value != m_shadowNormalBias) {
+		m_shadowNormalBias = value;
+		raisePropertyChanged(prop_ShadowNormalBias);
+	}
+}
+
+void CRenderSettings::setShadowCascadeCount(int value)
+{
+	value = std::clamp(value, 1, 4);
+	if (value != m_shadowCascadeCount) {
+		m_shadowCascadeCount = value;
+		raisePropertyChanged(prop_ShadowCascadeCount);
 	}
 }
 

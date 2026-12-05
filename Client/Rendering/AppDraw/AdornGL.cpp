@@ -58,6 +58,12 @@ Graphics::Material adornMaterial(const G3D::Color4& color, Graphics::BlendMode b
 	material.useVertexColor = false;
 	material.blend = blend;
 	material.depthWrite = depthWrite;
+	// Alpha blending at full opacity is a no-op visually; writing depth keeps
+	// later parts from painting over opaque adornments submitted before them.
+	if (blend == Graphics::BlendMode::Alpha && color.a >= 1.0f) {
+		material.blend = Graphics::BlendMode::None;
+		material.depthWrite = true;
+	}
 	material.depthTest = true;
 	return material;
 }
@@ -419,6 +425,9 @@ void AdornGL::line2d(const G3D::Vector2& from, const G3D::Vector2& to, const G3D
 
 void AdornGL::outlineRect2d(const G3D::Rect2D& rect, float thickness, const G3D::Color4& color) const
 {
+	// OGRE ignores thickness and always draws a 1px perimeter; match it.
+	(void) thickness;
+	thickness = 1.0f;
 	Graphics::Color4 graphicsColor = toColor(color);
 	m_renderer->drawRect(
 		Graphics::Rect::xywh(rect.x0(), rect.y0(), rect.width(), thickness), graphicsColor,
@@ -601,9 +610,14 @@ std::shared_ptr<Graphics::Mesh> AdornGL::shapeCylinder()
 
 void AdornGL::box(const G3D::AABox& box, const G3D::Color4& solid, const G3D::Color4& wire)
 {
-	Graphics::Mat4 transform = toMat4(m_objectToWorld) *
-		localTransform(box.center(), (box.high() - box.low()) * 0.5f);
-	m_renderer->drawMesh(shapeCube(), adornMaterial(solid, Graphics::BlendMode::Alpha), transform);
+	// The unit cube spans -0.5..0.5, so the scale is the full box size.
+	Graphics::Mat4 transform = toMat4(m_objectToWorld) * localTransform(box.center(), box.high() - box.low());
+	// OGRE draws boxes with m_unlitMaterial (no blending set, SBT_REPLACE), so
+	// the solid alpha is ignored there: forcefield/selection bars at a=0.5
+	// render opaque. Match that instead of alpha-blending.
+	G3D::Color4 opaque = solid;
+	opaque.a = 1.0f;
+	m_renderer->drawMesh(shapeCube(), adornMaterial(opaque, Graphics::BlendMode::Alpha), transform);
 
 	if (wire.a > 0.0f) {
 		std::vector<Graphics::Vertex> vertices;
@@ -671,18 +685,61 @@ void AdornGL::cylinderAlongX(float radius, float length, const G3D::Color4& soli
 
 void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 {
-	std::vector<Graphics::Vertex> vertices;
-	std::vector<std::uint32_t> indices = {0, 1};
-	std::uint32_t packed = Graphics::packColor(toColor(color));
-	G3D::Vector3 end = ray.origin + ray.direction;
 	(void) scale;
-	Graphics::Vertex a = makeVertex(ray.origin.x, ray.origin.y, ray.origin.z, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-	Graphics::Vertex b = makeVertex(end.x, end.y, end.z, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-	a.color = packed;
-	b.color = packed;
-	vertices.push_back(a);
-	vertices.push_back(b);
-	m_renderer->drawLines(vertices, indices, toMat4(m_objectToWorld));
+	// Same proportions as the OGRE arrow mesh: shaft r=0.05, cone head r=0.15
+	// over the last 0.3, total scaled length = |direction| / 1.3 along +Z.
+	const float length = ray.direction.magnitude() / 1.3f;
+	if (length <= 0.0f) {
+		return;
+	}
+	const G3D::Vector3 axis = ray.direction.direction();
+	const G3D::Vector3 reference =
+		axis.y > -0.9f && axis.y < 0.9f ? G3D::Vector3(0.0f, 1.0f, 0.0f) : G3D::Vector3(1.0f, 0.0f, 0.0f);
+	const G3D::Vector3 side1 = axis.cross(reference).direction();
+	const G3D::Vector3 side2 = axis.cross(side1);
+	const float radialScale = length * 0.5f;
+	const float shaftRadius = 0.05f * radialScale;
+	const float coneRadius = 0.15f * radialScale;
+	const G3D::Vector3 shaftEnd = ray.origin + axis * length;
+	const G3D::Vector3 tip = ray.origin + axis * (length * 1.3f);
+
+	std::vector<Graphics::Vertex> vertices;
+	std::vector<std::uint32_t> indices;
+	auto addVertex = [&](const G3D::Vector3& position, const G3D::Vector3& normal) {
+		vertices.push_back(
+			makeVertex(position.x, position.y, position.z, normal.x, normal.y, normal.z, 0.0f, 0.0f));
+		return static_cast<std::uint32_t>(vertices.size() - 1);
+	};
+	auto ringPoint = [&](const G3D::Vector3& center, float radius, float angle, G3D::Vector3& normal) {
+		normal = (side1 * std::cos(angle) + side2 * std::sin(angle)).direction();
+		return center + normal * radius;
+	};
+
+	const int segments = 12;
+	std::vector<std::uint32_t> shaftStart, shaftEndRing, coneBase;
+	for (int i = 0; i < segments; ++i) {
+		const float angle = 2.0f * G3D::pi() * static_cast<float>(i) / static_cast<float>(segments);
+		G3D::Vector3 normal;
+		shaftStart.push_back(addVertex(ringPoint(ray.origin, shaftRadius, angle, normal), normal));
+		shaftEndRing.push_back(addVertex(ringPoint(shaftEnd, shaftRadius, angle, normal), normal));
+		coneBase.push_back(addVertex(ringPoint(shaftEnd, coneRadius, angle, normal), normal));
+	}
+	const std::uint32_t tipIndex = addVertex(tip, axis);
+	const std::uint32_t baseCenter = addVertex(ray.origin, axis * -1.0f);
+
+	for (int i = 0; i < segments; ++i) {
+		const int next = (i + 1) % segments;
+		indices.insert(indices.end(), {shaftStart[i], shaftStart[next], shaftEndRing[i]});
+		indices.insert(indices.end(), {shaftStart[next], shaftEndRing[next], shaftEndRing[i]});
+		indices.insert(indices.end(), {coneBase[i], coneBase[next], tipIndex});
+		indices.insert(indices.end(), {baseCenter, shaftStart[next], shaftStart[i]});
+	}
+
+	const Graphics::Color4 graphicsColor = toColor(color);
+	m_renderer->drawTriangles(
+		vertices, indices, toMat4(m_objectToWorld), graphicsColor,
+		graphicsColor.a >= 1.0f ? Graphics::BlendMode::None : Graphics::BlendMode::Alpha
+	);
 }
 
 void AdornGL::lineSegment(const G3D::LineSegment& segment, const G3D::Color4& color, float scale)

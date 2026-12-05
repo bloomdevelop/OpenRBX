@@ -12,9 +12,16 @@ public:
 
 	void clear();
 
+	void frame();
+	double getFPS() const;
+
 	G3D::Stopwatch simulationStopwatch;
-	G3D::Stopwatch fpsStopwatch;
 	float totalVirtualTime;
+
+private:
+	int frameCount;
+	double fps;
+	double fpsStart;
 };
 
 } // namespace RBX

@@ -26,6 +26,9 @@ bool FrameInterpolator::isRenderThread()
 
 void FrameInterpolator::beginRender(int step, double stepTime, double period)
 {
+	// A render with no new sim step is an interpolation frame; consumers such as
+	// the forcefield pulse must not advance their per-step state on it.
+	extraFrame = step == currentStep;
 	currentStep = step;
 	currentFrame++;
 	nextStepTime = stepTime + period;

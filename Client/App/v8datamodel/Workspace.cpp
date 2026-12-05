@@ -99,7 +99,7 @@ MouseCommand* newNullTool(Workspace* workspace)
 static double getFPS(const Workspace* workspace)
 {
 	const DataModel* dataModel = dynamic_cast<const DataModel*>(workspace->getParent());
-	return dataModel ? dataModel->timeState->fpsStopwatch.smoothFPS() : 0.0;
+	return dataModel ? dataModel->timeState->getFPS() : 0.0;
 }
 
 Workspace* Workspace::getMyWorkspaceFast(const Instance* context)

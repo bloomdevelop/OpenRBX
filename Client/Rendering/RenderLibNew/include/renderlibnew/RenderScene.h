@@ -70,6 +70,7 @@ private:
 	float glShadowSlopeBias = 0.001f;
 	float glShadowNormalBias = 0.05f;
 	int glShadowCascadeCount = 4;
+	float glSunAngularSize = 21.0f;
 	G3D::Array<G3D::ReferenceCountedPointer<Chunk>> chunkArray;
 	G3D::Array<unsigned int> shadowIndexArray;
 
@@ -91,6 +92,7 @@ public:
 	void setThrottle(float t, float m, bool s, float c);
 	void setShadowSettings(bool enabled, int mapSize, float bias, float distance, bool frustumFit,
 		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount);
+	void setSunAngularSize(float degrees) { glSunAngularSize = degrees; }
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
 	void presetLighting(
 		G3D::ReferenceCountedPointer<G3D::Sky> sky,

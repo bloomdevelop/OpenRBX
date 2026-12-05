@@ -15,11 +15,13 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -63,13 +65,16 @@ uniform vec3 u_ambientTop;
 uniform vec3 u_ambientBottom;
 uniform vec3 u_sunDirection;
 uniform vec3 u_sunColor;
+uniform float u_specular;
+uniform float u_shininess;
+uniform float u_reflect;
+uniform samplerCube u_envMap;
 uniform sampler2DShadow u_shadowMap;
 uniform bool u_shadowsEnabled;
 uniform float u_shadowBias;
 uniform float u_shadowSlopeBias;
 uniform float u_shadowNormalBias;
 uniform vec2 u_shadowTexelSize;
-uniform int u_shadowPcf;
 
 // Cascades share one atlas texture; each gets a matrix and a quadrant offset.
 uniform mat4 u_cascadeViewProjection[4];
@@ -98,27 +103,8 @@ float sampleOneCascade(mat4 lightVP, vec2 origin, vec3 world, float bias)
 	vec2 lower = origin * u_cascadeUvScale + u_shadowTexelSize;
 	vec2 upper = (origin + vec2(1.0)) * u_cascadeUvScale - u_shadowTexelSize;
 	uv = clamp(uv, lower, upper);
-	float compare = coord.z - bias;
-	if (u_shadowPcf <= 1) {
-		// Linear compare filtering averages four neighbouring comparisons in hardware.
-		return shadow2D(u_shadowMap, vec3(uv, compare)).r;
-	}
-
-	int radius = u_shadowPcf >= 3 ? 2 : 1;
-	float total = 0.0;
-	for (int y = -2; y <= 2; ++y) {
-		if (y < -radius || y > radius) {
-			continue;
-		}
-		for (int x = -2; x <= 2; ++x) {
-			if (x < -radius || x > radius) {
-				continue;
-			}
-			vec2 offset = vec2(float(x), float(y)) * u_shadowTexelSize;
-			total += shadow2D(u_shadowMap, vec3(uv + offset, compare)).r;
-		}
-	}
-	return total / float((2 * radius + 1) * (2 * radius + 1));
+	// One hardware compare tap: GL_LINEAR filtering averages a 2x2 block.
+	return shadow2D(u_shadowMap, vec3(uv, coord.z - bias)).r;
 }
 
 float sampleCascade(int index, vec3 world, float bias)
@@ -135,13 +121,6 @@ float sampleCascade(int index, vec3 world, float bias)
 	return sampleOneCascade(u_cascadeViewProjection[3], vec2(u_cascadeOffsetX.w, u_cascadeOffsetY.w), world, bias);
 }
 
-float splitFor(int index)
-{
-	if (index == 0) { return u_cascadeSplits.x; }
-	if (index == 1) { return u_cascadeSplits.y; }
-	if (index == 2) { return u_cascadeSplits.z; }
-	return u_cascadeSplits.w;
-}
 void main()
 {
 	vec4 base = u_color;
@@ -162,12 +141,14 @@ void main()
 		vec3 normal = normalize(v_worldNormal);
 		float hemisphere = normal.y * 0.5 + 0.5;
 		vec3 ambient = mix(u_ambientBottom, u_ambientTop, hemisphere);
-		float sun = max(dot(normal, normalize(u_sunDirection)), 0.0);
+		// u_sunDirection arrives normalized from the CPU.
+		float sun = max(dot(normal, u_sunDirection), 0.0);
 		float shadow = 1.0;
-		if (u_shadowsEnabled) {
+		// Shadow only modulates the sun, specular and reflection terms.
+		if (u_shadowsEnabled && (sun > 0.0 || u_specular > 0.0)) {
 			float bias = u_shadowBias;
 			if (u_shadowSlopeBias > 0.0) {
-				float slope = 1.0 - clamp(dot(normal, normalize(u_sunDirection)), 0.0, 1.0);
+				float slope = 1.0 - sun;
 				bias += u_shadowSlopeBias * slope;
 			}
 			vec3 shadowWorld = v_worldPosition + normal * u_shadowNormalBias;
@@ -179,22 +160,24 @@ void main()
 			if (cascade >= u_cascadeCount) { cascade = u_cascadeCount - 1; }
 
 			shadow = sampleCascade(cascade, shadowWorld, bias);
-			float split = splitFor(cascade);
-			float band = max(1.0, 0.05 * split);
-			if (cascade < u_cascadeCount - 1 && viewDistance > split - band) {
-				// Blend across the split so the change in texel density is not visible.
-				float t = clamp((viewDistance - (split - band)) / (2.0 * band), 0.0, 1.0);
-				shadow = mix(shadow, sampleCascade(cascade + 1, shadowWorld, bias), t);
+		}
+		vec3 specular = vec3(0.0);
+		vec3 reflection = vec3(0.0);
+		if (u_specular > 0.0 || u_reflect > 0.0) {
+			vec3 viewDir = normalize(u_cameraPosition - v_worldPosition);
+			if (u_specular > 0.0) {
+				vec3 halfDir = normalize(u_sunDirection + viewDir);
+				specular = u_sunColor * u_specular * shadow
+					* pow(max(dot(normal, halfDir), 0.0), max(u_shininess, 1.0));
 			}
-			else if (cascade > 0) {
-				float lowerSplit = splitFor(cascade - 1);
-				float lowerBand = max(1.0, 0.05 * lowerSplit);
-				if (viewDistance < lowerSplit + lowerBand) {
-					float t = clamp((viewDistance - (lowerSplit - lowerBand)) / (2.0 * lowerBand), 0.0, 1.0);
-					shadow = mix(sampleCascade(cascade - 1, shadowWorld, bias), shadow, t);
-				}
-			}		}
-		gl_FragColor = vec4(base.rgb * (ambient + u_sunColor * sun * shadow), base.a);
+			// OGRE's second additive pass uses a spherical env map; the sky cube is
+			// the GL equivalent, sampled by reflection direction.
+			if (u_reflect > 0.0) {
+				reflection = textureCube(u_envMap, reflect(-viewDir, normal)).rgb * u_reflect * 2.0
+					* (ambient + u_sunColor * sun * shadow);
+			}
+		}
+		gl_FragColor = vec4(base.rgb * (ambient + u_sunColor * sun * shadow) + specular + reflection, base.a);
 	}
 }
 )";
@@ -208,6 +191,23 @@ uniform mat4 u_lightViewProjection;
 void main()
 {
 	gl_Position = u_lightViewProjection * u_model * vec4(a_position, 1.0);
+}
+)";
+
+// One draw per mesh per cascade: the model matrix arrives per instance.
+const char* shadowInstancedVertexShader = R"(#version 120
+attribute vec3 a_position;
+attribute vec4 a_iModel0;
+attribute vec4 a_iModel1;
+attribute vec4 a_iModel2;
+attribute vec4 a_iModel3;
+
+uniform mat4 u_lightViewProjection;
+
+void main()
+{
+	vec4 world = a_iModel0 * a_position.x + a_iModel1 * a_position.y + a_iModel2 * a_position.z + a_iModel3;
+	gl_Position = u_lightViewProjection * world;
 }
 )";
 
@@ -408,6 +408,40 @@ bool loadShadowFunctions()
 		&& shadowFramebufferTexture2D && shadowCheckFramebufferStatus;
 }
 
+// Instancing is optional for the same reason: without it the shadow pass
+// falls back to one draw per caster.
+GL::PFNGLDRAWELEMENTSINSTANCEDPROC shadowDrawElementsInstanced = nullptr;
+GL::PFNGLVERTEXATTRIBDIVISORPROC shadowVertexAttribDivisor = nullptr;
+
+bool loadInstancingFunctions()
+{
+	if (shadowDrawElementsInstanced) {
+		return true;
+	}
+	void* (*getProcAddress)(const char*) = GL::platformGetProcAddress();
+	if (!getProcAddress) {
+		return false;
+	}
+	shadowDrawElementsInstanced = reinterpret_cast<GL::PFNGLDRAWELEMENTSINSTANCEDPROC>(getProcAddress("glDrawElementsInstanced"));
+	shadowVertexAttribDivisor = reinterpret_cast<GL::PFNGLVERTEXATTRIBDIVISORPROC>(getProcAddress("glVertexAttribDivisor"));
+	return shadowDrawElementsInstanced && shadowVertexAttribDivisor;
+}
+
+GL::PFNGLBLITFRAMEBUFFERPROC blitFramebuffer = nullptr;
+
+bool loadBlitFunction()
+{
+	if (blitFramebuffer) {
+		return true;
+	}
+	void* (*getProcAddress)(const char*) = GL::platformGetProcAddress();
+	if (!getProcAddress) {
+		return false;
+	}
+	blitFramebuffer = reinterpret_cast<GL::PFNGLBLITFRAMEBUFFERPROC>(getProcAddress("glBlitFramebuffer"));
+	return blitFramebuffer != nullptr;
+}
+
 void computeBounds(const MeshData& data, AABox& box)
 {
 	if (data.hasBounds) {
@@ -515,6 +549,10 @@ struct GLRenderer::MeshShader
 	GLint ambientBottom = -1;
 	GLint sunDirection = -1;
 	GLint sunColor = -1;
+	GLint specular = -1;
+	GLint shininess = -1;
+	GLint reflect = -1;
+	GLint envMap = -1;
 	GLint cascadeViewProjection = -1;
 	GLint cascadeOffsetX = -1;
 	GLint cascadeOffsetY = -1;
@@ -528,7 +566,6 @@ struct GLRenderer::MeshShader
 	GLint shadowSlopeBias = -1;
 	GLint shadowNormalBias = -1;
 	GLint shadowTexelSize = -1;
-	GLint shadowPcf = -1;
 };
 
 struct GLRenderer::ShadowShader
@@ -536,6 +573,9 @@ struct GLRenderer::ShadowShader
 	GLuint program = 0;
 	GLint model = -1;
 	GLint lightViewProjection = -1;
+	GLuint programInstanced = 0;
+	GLint lightViewProjectionInstanced = -1;
+	GLuint instanceBuffer = 0;
 };
 
 struct GLRenderer::SkyShader
@@ -565,12 +605,16 @@ GLRenderer::~GLRenderer()
 	shutdown();
 }
 
-bool GLRenderer::attach(void* nativeParent, int width, int height)
+bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 {
 	shutdown();
 
+	// 3D renders into a single-sample scene FBO and 2D needs no AA at 1080p,
+	// so MSAA on the default framebuffer only wastes bandwidth and makes the
+	// scaled blit into it invalid when sample counts differ.
+	samples = 0;
 	std::string error;
-	if (!m_context.create(nativeParent, width, height, error)) {
+	if (!m_context.create(nativeParent, width, height, samples, error)) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL renderer: %s", error.c_str());
 		return false;
 	}
@@ -601,7 +645,11 @@ bool GLRenderer::attach(void* nativeParent, int width, int height)
 	glEnable(GL_TEXTURE_2D);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+	m_viewportWidth = width;
+	m_viewportHeight = height;
+	invalidateStateCache();
 	m_initialised = true;
+	createSceneFramebuffer();
 	StandardOut::singleton()->print(MESSAGE_INFO, "OpenGL renderer: %s", backendName().c_str());
 	return true;
 }
@@ -619,8 +667,14 @@ void GLRenderer::shutdown()
 
 	m_skyBoxTexture.reset();
 	m_skyBox = 0;
+	m_sunTexture.reset();
+	m_moonTexture.reset();
+	m_sunRaysTexture.reset();
+	m_billboardMesh.reset();
+	m_starsMesh.reset();
 
 	destroyShaders();
+	destroySceneFramebuffer();
 
 	m_whiteTextureRef.reset();
 	m_meshes.clear();
@@ -666,7 +720,10 @@ void GLRenderer::createShaders()
 	m_meshShader->shadowSlopeBias = uniform(m_meshShader->program, "u_shadowSlopeBias");
 	m_meshShader->shadowNormalBias = uniform(m_meshShader->program, "u_shadowNormalBias");
 	m_meshShader->shadowTexelSize = uniform(m_meshShader->program, "u_shadowTexelSize");
-	m_meshShader->shadowPcf = uniform(m_meshShader->program, "u_shadowPcf");
+	m_meshShader->specular = uniform(m_meshShader->program, "u_specular");
+	m_meshShader->shininess = uniform(m_meshShader->program, "u_shininess");
+	m_meshShader->reflect = uniform(m_meshShader->program, "u_reflect");
+	m_meshShader->envMap = uniform(m_meshShader->program, "u_envMap");
 
 	createShadows();
 
@@ -722,6 +779,8 @@ void GLRenderer::createShaders()
 	m_spriteShader->texture = uniform(m_spriteShader->program, "u_texture");
 
 	glGenBuffers(1, &m_spriteShader->vertexBuffer);
+	glGenBuffers(1, &m_streamVertexBuffer);
+	glGenBuffers(1, &m_streamIndexBuffer);
 }
 
 void GLRenderer::destroyShaders()
@@ -755,6 +814,15 @@ void GLRenderer::destroyShaders()
 		}
 		m_spriteShader.reset();
 	}
+	if (m_streamVertexBuffer) {
+		glDeleteBuffers(1, &m_streamVertexBuffer);
+		m_streamVertexBuffer = 0;
+	}
+	if (m_streamIndexBuffer) {
+		glDeleteBuffers(1, &m_streamIndexBuffer);
+		m_streamIndexBuffer = 0;
+	}
+	invalidateStateCache();
 }
 
 bool GLRenderer::createShadows()
@@ -782,7 +850,7 @@ bool GLRenderer::createShadows()
 	glGenTextures(1, &m_shadowMap.texture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture);
 	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size * columns, size * rows, 0, GL_DEPTH_COMPONENT,
+		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size * columns, size * rows, 0, GL_DEPTH_COMPONENT,
 		GL_UNSIGNED_INT, nullptr
 	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -810,6 +878,17 @@ bool GLRenderer::createShadows()
 	m_shadowMap.columns = columns;
 	m_shadowMap.rows = rows;
 	m_shadowMap.cascadeCount = cascadeCount;
+	m_shadowFilterApplied = GL_NEAREST;
+	invalidateStateCache();
+
+	if (loadInstancingFunctions()) {
+		const char* instancedAttributes[] = {"a_position", "a_iModel0", "a_iModel1", "a_iModel2", "a_iModel3"};
+		m_shadowShader->programInstanced = linkProgram(shadowInstancedVertexShader, shadowFragmentShader, instancedAttributes, 5, error);
+		if (m_shadowShader->programInstanced) {
+			m_shadowShader->lightViewProjectionInstanced = uniform(m_shadowShader->programInstanced, "u_lightViewProjection");
+			glGenBuffers(1, &m_shadowShader->instanceBuffer);
+		}
+	}
 	return true;
 }
 
@@ -818,6 +897,12 @@ void GLRenderer::destroyShadows()
 	if (m_shadowShader) {
 		if (m_shadowShader->program) {
 			glDeleteProgram(m_shadowShader->program);
+		}
+		if (m_shadowShader->programInstanced) {
+			glDeleteProgram(m_shadowShader->programInstanced);
+		}
+		if (m_shadowShader->instanceBuffer) {
+			glDeleteBuffers(1, &m_shadowShader->instanceBuffer);
 		}
 		m_shadowShader.reset();
 	}
@@ -833,6 +918,7 @@ void GLRenderer::destroyShadows()
 	m_shadowMap.columns = 1;
 	m_shadowMap.rows = 1;
 	m_shadowMap.cascadeCount = 1;
+	m_shadowFilterApplied = -1;
 	m_shadowsActive = false;
 }
 
@@ -843,6 +929,84 @@ void GLRenderer::resize(int width, int height)
 	}
 	m_context.makeCurrent();
 	m_context.resize(width, height);
+	m_viewportWidth = width;
+	m_viewportHeight = height;
+	createSceneFramebuffer();
+}
+
+void GLRenderer::createSceneFramebuffer()
+{
+	destroySceneFramebuffer();
+	m_renderWidth = m_viewportWidth;
+	m_renderHeight = m_viewportHeight;
+
+	// Cap internal scene pixels: fragment cost scales with window area and
+	// integrated GPUs cannot hold 60fps at large windows. The 2D pass still
+	// draws at native resolution. RBX_RENDER_SCALE overrides the cap scale.
+	const double windowPixels = static_cast<double>(std::max(1, m_viewportWidth)) * std::max(1, m_viewportHeight);
+	const double maxPixels = 1280.0 * 720.0;
+	double scale = 1.0;
+	if (const char* env = std::getenv("RBX_RENDER_SCALE")) {
+		scale = std::atof(env);
+	}
+	else if (windowPixels > maxPixels) {
+		scale = std::sqrt(maxPixels / windowPixels);
+	}
+	if (scale >= 0.999 || scale <= 0.0 || !shadowGenFramebuffers || !loadBlitFunction()) {
+		return;
+	}
+	m_renderWidth = std::max(1, static_cast<int>(m_viewportWidth * scale));
+	m_renderHeight = std::max(1, static_cast<int>(m_viewportHeight * scale));
+
+	glGenTextures(1, &m_sceneColorTexture);
+	glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_renderWidth, m_renderHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	glGenTextures(1, &m_sceneDepthTexture);
+	glBindTexture(GL_TEXTURE_2D, m_sceneDepthTexture);
+	glTexImage2D(
+		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_renderWidth, m_renderHeight, 0, GL_DEPTH_COMPONENT,
+		GL_UNSIGNED_INT, nullptr
+	);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	shadowGenFramebuffers(1, &m_sceneFramebuffer);
+	shadowBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
+	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_sceneColorTexture, 0);
+	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0);
+	bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	if (!complete) {
+		destroySceneFramebuffer();
+		m_renderWidth = m_viewportWidth;
+		m_renderHeight = m_viewportHeight;
+		return;
+	}
+	invalidateStateCache();
+}
+
+void GLRenderer::destroySceneFramebuffer()
+{
+	if (m_sceneFramebuffer) {
+		shadowDeleteFramebuffers(1, &m_sceneFramebuffer);
+		m_sceneFramebuffer = 0;
+	}
+	if (m_sceneColorTexture) {
+		glDeleteTextures(1, &m_sceneColorTexture);
+		m_sceneColorTexture = 0;
+	}
+	if (m_sceneDepthTexture) {
+		glDeleteTextures(1, &m_sceneDepthTexture);
+		m_sceneDepthTexture = 0;
+	}
 }
 
 int GLRenderer::width() const
@@ -886,6 +1050,7 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, desc.repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
 
 	m_textures.push_back(texture);
+	invalidateStateCache();
 	return texture;
 }
 
@@ -934,6 +1099,7 @@ TextureRef GLRenderer::createTextureCube(const TextureDesc faces[6])
 	}
 
 	m_textures.push_back(texture);
+	invalidateStateCache();
 	return texture;
 }
 
@@ -995,6 +1161,7 @@ MeshRef GLRenderer::createMeshInternal(const MeshData& data, bool persistent)
 	if (persistent) {
 		m_meshes.push_back(mesh);
 	}
+	invalidateStateCache();
 	return mesh;
 }
 
@@ -1008,25 +1175,38 @@ void GLRenderer::beginFrame(const Camera& camera, const Light& light)
 	m_light = light;
 	m_viewProjection = camera.viewProjection();
 	m_statistics = Statistics();
+	m_viewportWidth = m_context.width();
+	m_viewportHeight = m_context.height();
 
 	// The sky vertex shader offsets the cube by the camera position, so the
 	// full view matrix is correct here: its translation cancels that offset.
 	m_skyViewProjection = camera.viewProjection();
 
-	glViewport(0, 0, m_context.width(), m_context.height());
+	// Anything outside this renderer may have touched GL state since the
+	// last frame; start from a clean cache and re-apply the baseline.
+	invalidateStateCache();
+
+	if (m_sceneFramebuffer) {
+		shadowBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
+		glViewport(0, 0, m_renderWidth, m_renderHeight);
+	}
+	else {
+		glViewport(0, 0, m_viewportWidth, m_viewportHeight);
+	}
 	glClearColor(camera.clearColor.r, camera.clearColor.g, camera.clearColor.b, camera.clearColor.a);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	glEnable(GL_DEPTH_TEST);
 	glDepthFunc(GL_LEQUAL);
-	glDepthMask(GL_TRUE);
-	glDisable(GL_BLEND);
-	glEnable(GL_CULL_FACE);
 	glCullFace(GL_BACK);
 	glFrontFace(GL_CCW);
-	glPolygonOffset(0.0f, 0.0f);
+	setDepthTest(true);
+	setDepthWrite(true);
+	applyBlendMode(BlendMode::None);
+	setCullEnabled(true);
+	setPolygonOffset(0.0f, 0.0f);
 
 	m_inFrame = true;
-	drawSky();
+	// Sky is drawn in endFrame after the opaque pass (see there).
+	drawCelestials();
 }
 
 void GLRenderer::renderShadowPass()
@@ -1044,11 +1224,15 @@ void GLRenderer::renderShadowPass()
 		}
 	}
 
-	// Linear comparison filtering gives hardware 2x2 PCF; 0 keeps a hard edge.
-	glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture);
+	// Only quality 1 uses hardware 2x2 PCF. Explicit multi-tap kernels sample
+	// with NEAREST: LINEAR would turn each tap into four depth compares.
+	bindTextureCached(0, GL_TEXTURE_2D, m_shadowMap.texture);
 	GLint shadowFilter = m_light.shadowPcfQuality > 0 ? GL_LINEAR : GL_NEAREST;
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, shadowFilter);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, shadowFilter);
+	if (m_shadowFilterApplied != shadowFilter) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, shadowFilter);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, shadowFilter);
+		m_shadowFilterApplied = shadowFilter;
+	}
 
 	Vec3 direction = m_light.direction.normalized();
 	if (direction.length() < 0.001f) {
@@ -1078,23 +1262,16 @@ void GLRenderer::renderShadowPass()
 		m_cascadeSplits[i] = 0.5f * (logarithmic + uniform);
 	}
 
-	struct Caster
-	{
-		const PendingMesh* mesh = nullptr;
-		GLMesh* glMesh = nullptr;
-		float minX = 0.0f, maxX = 0.0f;
-		float minY = 0.0f, maxY = 0.0f;
-		float minZ = 0.0f, maxZ = 0.0f;
-	};
-	std::vector<Caster> casters;
+	std::vector<ShadowCaster>& casters = m_shadowCasters;
+	casters.clear();
 	for (const PendingMesh& pending : m_pendingMeshes) {
-		if (pending.lines || !pending.mesh || pending.material.blend != BlendMode::None ||
-			!pending.material.depthWrite) {
+		if (pending.transient || pending.lines || !pending.mesh || pending.material.unlit ||
+			pending.material.blend != BlendMode::None || !pending.material.depthWrite) {
 			continue;
 		}
 		GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
 		AABox worldBox = transformBounds(pending.transform, glMesh->bounds());
-		Caster caster;
+		ShadowCaster caster;
 		caster.mesh = &pending;
 		caster.glMesh = glMesh;
 		caster.minX = caster.maxX = 1e30f;
@@ -1119,6 +1296,12 @@ void GLRenderer::renderShadowPass()
 		}
 		casters.push_back(caster);
 	}
+	// The instanced shadow path batches only contiguous casters of the same
+	// mesh; group them once so each cascade issues one draw per mesh instead
+	// of one per caster.
+	std::stable_sort(casters.begin(), casters.end(), [](const ShadowCaster& a, const ShadowCaster& b) {
+		return a.glMesh < b.glMesh;
+	});
 
 	std::array<Mat4, 4> viewProjections;
 	std::array<float, 4> boundsMinX, boundsMaxX, boundsMinY, boundsMaxY;
@@ -1199,7 +1382,7 @@ void GLRenderer::renderShadowPass()
 			// Nearby casters can darken the visible region, so include their depth.
 			// Clamp it to the shadow distance: a huge baseplate must not push the
 			// light so far that the receivers land on the near plane.
-			for (const Caster& caster : casters) {
+			for (const ShadowCaster& caster : casters) {
 				if (caster.maxX < minX || caster.minX > maxX || caster.maxY < minY || caster.minY > maxY) {
 					continue;
 				}
@@ -1248,78 +1431,112 @@ void GLRenderer::renderShadowPass()
 	}
 	m_cascadeViewProjections = viewProjections;
 
-	// TEMP DEBUG: latest fitted frame is dumped to a file we can read.
-	bool debugThisFrame = false;
-	if (m_light.shadowFrustumFit) {
-		debugThisFrame = true;
-		std::ofstream debug("/tmp/opencode/shadow_fit_debug.txt", std::ios::trunc);
-		debug << "camera (" << m_camera.position.x << ","
-			  << m_camera.position.y << "," << m_camera.position.z << ") dir (" << direction.x
-			  << "," << direction.y << "," << direction.z << ") distance " << distance
-			  << " casters " << casters.size() << "\n";
-		Vec3 probe = m_camera.position + forward * distance;
-		for (int i = 0; i < desiredCascades; ++i) {
-			Vec3 ndc = transformPoint(m_cascadeViewProjections[i], probe);
-			debug << "  cascade " << i << " x[" << boundsMinX[i] << "," << boundsMaxX[i]
-				  << "] y[" << boundsMinY[i] << "," << boundsMaxY[i] << "] probe ndc ("
-				  << ndc.x << "," << ndc.y << "," << ndc.z << ") vp translate ("
-				  << m_cascadeViewProjections[i].m[12] << "," << m_cascadeViewProjections[i].m[13]
-				  << "," << m_cascadeViewProjections[i].m[14] << ")\n";
-		}
-	}
-
-	int viewport[4] = {0, 0, 0, 0};
-	glGetIntegerv(GL_VIEWPORT, viewport);
 	shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.framebuffer);
 	glEnable(GL_SCISSOR_TEST);
-	glDepthMask(GL_TRUE);
+	setDepthWrite(true);
 	glClearDepth(1.0);
-	glEnable(GL_DEPTH_TEST);
+	setDepthTest(true);
 	glDepthFunc(GL_LEQUAL);
-	glDisable(GL_BLEND);
-	glEnable(GL_CULL_FACE);
-	glCullFace(GL_BACK);
+	applyBlendMode(BlendMode::None);
+	setCullEnabled(true);
 
 	// Bias the casters into the light so coplanar receivers do not self-shadow.
-	glEnable(GL_POLYGON_OFFSET_FILL);
-	glPolygonOffset(1.0f, 4.0f);
-	glUseProgram(m_shadowShader->program);
+	setPolygonOffset(1.0f, 4.0f);
+	const bool instanced = m_shadowShader->programInstanced != 0;
+	useProgramCached(instanced ? m_shadowShader->programInstanced : m_shadowShader->program);
 
-	int debugDrawn[4] = {0, 0, 0, 0};
+	// One depth clear for the whole atlas instead of one per cascade.
+	glViewport(0, 0, m_shadowMap.size * m_shadowMap.columns, m_shadowMap.size * m_shadowMap.rows);
+	glScissor(0, 0, m_shadowMap.size * m_shadowMap.columns, m_shadowMap.size * m_shadowMap.rows);
+	glClear(GL_DEPTH_BUFFER_BIT);
+
 	for (int i = 0; i < desiredCascades; ++i) {
 		int x = (i % 2) * m_shadowMap.size;
 		int y = (i / 2) * m_shadowMap.size;
 		glViewport(x, y, m_shadowMap.size, m_shadowMap.size);
 		glScissor(x, y, m_shadowMap.size, m_shadowMap.size);
-		glClear(GL_DEPTH_BUFFER_BIT);
-		glUniformMatrix4fv(m_shadowShader->lightViewProjection, 1, GL_FALSE, m_cascadeViewProjections[i].m);
+		glUniformMatrix4fv(
+			instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection, 1,
+			GL_FALSE, m_cascadeViewProjections[i].m
+		);
 
-		for (const Caster& caster : casters) {
-			if (caster.maxX < boundsMinX[i] || caster.minX > boundsMaxX[i] ||
-				caster.maxY < boundsMinY[i] || caster.minY > boundsMaxY[i]) {
-				continue;
+		if (instanced) {
+			// One instanced draw per contiguous run of casters sharing a mesh.
+			GLMesh* runMesh = nullptr;
+			auto flushRun = [&]() {
+				if (!runMesh || m_shadowInstanceModels.empty()) {
+					m_shadowInstanceModels.clear();
+					runMesh = nullptr;
+					return;
+				}
+				setupAttribs(AttribLayout::Shadow, runMesh->vertexBuffer);
+				setArrayBuffer(m_shadowShader->instanceBuffer);
+				glBufferData(
+					GL_ARRAY_BUFFER,
+					static_cast<std::ptrdiff_t>(m_shadowInstanceModels.size() * sizeof(Mat4)),
+					m_shadowInstanceModels.data(), GL_DYNAMIC_DRAW
+				);
+				for (int k = 0; k < 4; ++k) {
+					glEnableVertexAttribArray(1 + k);
+					glVertexAttribPointer(
+						1 + k, 4, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(Mat4)),
+						reinterpret_cast<void*>(static_cast<std::intptr_t>(k * 4 * sizeof(float)))
+					);
+					shadowVertexAttribDivisor(1 + k, 1);
+				}
+				setElementBuffer(runMesh->indexBuffer);
+				shadowDrawElementsInstanced(
+					GL_TRIANGLES, runMesh->indexCount, GL_UNSIGNED_INT, nullptr,
+					static_cast<GLsizei>(m_shadowInstanceModels.size())
+				);
+				m_shadowInstanceModels.clear();
+				runMesh = nullptr;
+			};
+			for (const ShadowCaster& caster : casters) {
+				if (caster.maxX < boundsMinX[i] || caster.minX > boundsMaxX[i] ||
+					caster.maxY < boundsMinY[i] || caster.minY > boundsMaxY[i]) {
+					continue;
+				}
+				if (runMesh && runMesh != caster.glMesh) {
+					flushRun();
+				}
+				runMesh = caster.glMesh;
+				m_shadowInstanceModels.push_back(caster.mesh->transform);
 			}
-			if (debugThisFrame) {
-				debugDrawn[i]++;
+			flushRun();
+		}
+		else {
+			for (const ShadowCaster& caster : casters) {
+				if (caster.maxX < boundsMinX[i] || caster.minX > boundsMaxX[i] ||
+					caster.maxY < boundsMinY[i] || caster.minY > boundsMaxY[i]) {
+					continue;
+				}
+				glUniformMatrix4fv(m_shadowShader->model, 1, GL_FALSE, caster.mesh->transform.m);
+				setupAttribs(AttribLayout::Shadow, caster.glMesh->vertexBuffer);
+				setElementBuffer(caster.glMesh->indexBuffer);
+				glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, GL_UNSIGNED_INT, nullptr);
 			}
-			glUniformMatrix4fv(m_shadowShader->model, 1, GL_FALSE, caster.mesh->transform.m);
-			glBindBuffer(GL_ARRAY_BUFFER, caster.glMesh->vertexBuffer);
-			glEnableVertexAttribArray(0);
-			glVertexAttribPointer(
-				0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, x))
-			);
-			glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, caster.glMesh->indexBuffer);
-			glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, GL_UNSIGNED_INT, nullptr);
 		}
 	}
 
-	glDisableVertexAttribArray(0);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-	glDisable(GL_POLYGON_OFFSET_FILL);
+	if (instanced) {
+		for (int k = 1; k <= 4; ++k) {
+			shadowVertexAttribDivisor(k, 0);
+			glDisableVertexAttribArray(k);
+		}
+		m_attribStateValid = false;
+	}
+
+	setPolygonOffset(0.0f, 0.0f);
 	glDisable(GL_SCISSOR_TEST);
-	shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	if (m_sceneFramebuffer) {
+		shadowBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
+		glViewport(0, 0, m_renderWidth, m_renderHeight);
+	}
+	else {
+		shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glViewport(0, 0, m_viewportWidth, m_viewportHeight);
+	}
 	glClearColor(m_camera.clearColor.r, m_camera.clearColor.g, m_camera.clearColor.b, m_camera.clearColor.a);
 	m_shadowsActive = true;
 }
@@ -1328,38 +1545,203 @@ void GLRenderer::endFrame()
 	if (!m_initialised) {
 		return;
 	}
+	const bool profileRender = std::getenv("RBX_PROFILE_RENDER") != nullptr;
+	const auto renderStart = std::chrono::steady_clock::now();
 	m_context.makeCurrent();
 
 	m_shadowsActive = false;
 	if (m_light.shadowsEnabled && m_shadowMap.framebuffer && !m_pendingMeshes.empty()) {
 		renderShadowPass();
 	}
+	// Frame-constant uniforms (view/projection, light, cascade atlas) are
+	// uploaded once here; per-draw state lives in drawIndexed.
+	if (!m_pendingMeshes.empty()) {
+		uploadFrameUniforms();
+	}
 
-	for (const PendingMesh& pending : m_pendingMeshes) {
-		if (!pending.mesh || pending.shadowOnly) {
+	// Adornments are submitted before the scene, so submission order is not
+	// draw order: opaque draws first (depth resolves either way), then
+	// transparent draws back-to-front so parts cannot paint over a nearer
+	// forcefield/waypoint and nearer transparents blend over farther ones.
+	// Keys are computed once (O(n)) instead of per comparison (O(n log n)).
+	const Vec3& cameraPosition = m_camera.position;
+	for (PendingMesh& pending : m_pendingMeshes) {
+		float dx = pending.transform.m[12] - cameraPosition.x;
+		float dy = pending.transform.m[13] - cameraPosition.y;
+		float dz = pending.transform.m[14] - cameraPosition.z;
+		pending.sortDistanceSq = dx * dx + dy * dy + dz * dz;
+	}
+	auto opaqueFirst = m_pendingMeshes.end();
+	if (!m_pendingMeshes.empty()) {
+		opaqueFirst = std::stable_partition(
+			m_pendingMeshes.begin(), m_pendingMeshes.end(),
+			[](const PendingMesh& pending) { return pending.material.blend == BlendMode::None && !pending.lines; }
+		);
+		std::stable_sort(
+			opaqueFirst, m_pendingMeshes.end(),
+			[](const PendingMesh& a, const PendingMesh& b) { return a.sortDistanceSq > b.sortDistanceSq; }
+		);
+		// Reordering opaque draws is only safe when every opaque material
+		// writes and tests depth; then grouping by mesh+texture collapses
+		// buffer and texture binds without changing the image.
+		bool depthOrdered = true;
+		for (auto it = m_pendingMeshes.begin(); it != opaqueFirst; ++it) {
+			if (!it->material.depthWrite || !it->material.depthTest) {
+				depthOrdered = false;
+				break;
+			}
+		}
+		if (depthOrdered) {
+			std::stable_sort(
+				m_pendingMeshes.begin(), opaqueFirst,
+				[](const PendingMesh& a, const PendingMesh& b) {
+					if (a.mesh.get() != b.mesh.get()) {
+						return std::less<const Mesh*>()(a.mesh.get(), b.mesh.get());
+					}
+					if (a.material.texture.get() != b.material.texture.get()) {
+						return std::less<const Texture*>()(a.material.texture.get(), b.material.texture.get());
+					}
+					// Front-to-back within the group so early-z culls overdraw.
+					return a.sortDistanceSq < b.sortDistanceSq;
+				}
+			);
+		}
+	}
+
+	for (auto it = m_pendingMeshes.begin(); it != m_pendingMeshes.end(); ++it) {
+		if (it == opaqueFirst) {
+			drawSky();
+		}
+		const PendingMesh& pending = *it;
+		if (pending.shadowOnly) {
 			continue;
 		}
-		GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
+		unsigned int vertexBuffer = 0;
+		unsigned int indexBuffer = 0;
+		unsigned int indexCount = 0;
+		if (pending.transient) {
+			if (pending.cpuVertices.empty() || pending.cpuIndices.empty() || !m_streamVertexBuffer) {
+				continue;
+			}
+			// Orphan per draw: the previous contents may still be in flight.
+			setArrayBuffer(m_streamVertexBuffer);
+			glBufferData(
+				GL_ARRAY_BUFFER,
+				static_cast<std::ptrdiff_t>(pending.cpuVertices.size() * sizeof(Vertex)), pending.cpuVertices.data(),
+				GL_DYNAMIC_DRAW
+			);
+			setElementBuffer(m_streamIndexBuffer);
+			glBufferData(
+				GL_ELEMENT_ARRAY_BUFFER,
+				static_cast<std::ptrdiff_t>(pending.cpuIndices.size() * sizeof(std::uint32_t)),
+				pending.cpuIndices.data(), GL_DYNAMIC_DRAW
+			);
+			// Attrib pointers captured here reference the streamed buffer;
+			// the pointer state is per-buffer, not per-upload, so the cached
+			// layout stays valid for the next persistent mesh only when its
+			// buffer differs (setupAttribs re-points on buffer change).
+			vertexBuffer = m_streamVertexBuffer;
+			indexBuffer = m_streamIndexBuffer;
+			indexCount = static_cast<unsigned int>(pending.cpuIndices.size());
+		}
+		else {
+			if (!pending.mesh) {
+				continue;
+			}
+			GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
+			vertexBuffer = glMesh->vertexBuffer;
+			indexBuffer = glMesh->indexBuffer;
+			indexCount = static_cast<unsigned int>(glMesh->indexCount);
+		}
 		drawIndexed(
-			glMesh->vertexBuffer, glMesh->indexBuffer, static_cast<unsigned int>(glMesh->indexCount),
-			pending.transform, pending.material, pending.material.useVertexColor || pending.lines, pending.lines
+			vertexBuffer, indexBuffer, indexCount, pending.transform, pending.material,
+			pending.material.useVertexColor || pending.lines, pending.lines
 		);
 	}
+	// Sky goes after opaque geometry (depth-tested, see drawSky) and before
+	// transparents compositing over it; this covers the no-transparent case.
+	if (opaqueFirst == m_pendingMeshes.end()) {
+		drawSky();
+	}
 	m_pendingMeshes.clear();
+
+	// Present the internally scaled scene, then draw 2D at native resolution.
+	if (m_sceneFramebuffer) {
+		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFramebuffer);
+		shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+		blitFramebuffer(
+			0, 0, m_renderWidth, m_renderHeight, 0, 0, m_viewportWidth, m_viewportHeight, GL_COLOR_BUFFER_BIT,
+			GL_LINEAR
+		);
+		shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+	}
 
 	flushSprites();
 	m_inFrame = false;
 	m_shadowsActive = false;
 
-	glDisable(GL_BLEND);
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(GL_TRUE);
+	applyBlendMode(BlendMode::None);
+	setDepthTest(true);
+	setDepthWrite(true);
+
+	if (profileRender) {
+		static double totalMs = 0.0;
+		static int frames = 0;
+		totalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart).count();
+		if (++frames >= 120) {
+			std::fprintf(stderr, "[RBX_PROFILE_RENDER] %.2f ms/frame (endFrame CPU, %d draws, %d tris)\n",
+				totalMs / frames, m_statistics.drawCalls, m_statistics.triangles);
+			totalMs = 0.0;
+			frames = 0;
+		}
+	}
 }
 
 void GLRenderer::swapBuffers()
 {
 	if (m_initialised) {
+		const bool profileSwap = std::getenv("RBX_PROFILE_SWAP") != nullptr;
+		const auto swapStart = std::chrono::steady_clock::now();
 		m_context.swapBuffers();
+		if (profileSwap) {
+			static double totalMs = 0.0;
+			static int frames = 0;
+			totalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - swapStart).count();
+			if (++frames >= 120) {
+				std::fprintf(stderr, "[RBX_PROFILE_SWAP] %.2f ms/frame (swap CPU)\n", totalMs / frames);
+				totalMs = 0.0;
+				frames = 0;
+			}
+		}
+		if (std::getenv("RBX_PROFILE_FPS")) {
+			static std::chrono::steady_clock::time_point last;
+			static double totalMs = 0.0;
+			static int frames = 0;
+			const auto now = std::chrono::steady_clock::now();
+			if (last.time_since_epoch().count() != 0) {
+				const double intervalMs = std::chrono::duration<double, std::milli>(now - last).count();
+				totalMs += intervalMs;
+				const bool profileHist = std::getenv("RBX_PROFILE_HIST") != nullptr;
+				static int fast = 0, normal = 0, slow = 0, verySlow = 0;
+				if (profileHist) {
+					if (intervalMs < 15.0) ++fast;
+					else if (intervalMs < 18.5) ++normal;
+					else if (intervalMs < 30.0) ++slow;
+					else ++verySlow;
+				}
+				if (++frames >= 120) {
+					double frameMs = totalMs / frames;
+					std::fprintf(stderr, "[RBX_PROFILE_FPS] %.1f fps (%.2f ms/frame)\n", 1000.0 / frameMs, frameMs);
+					if (profileHist) {
+						std::fprintf(stderr, "[RBX_PROFILE_HIST] <15ms:%d 15-18.5ms:%d 18.5-30ms:%d >30ms:%d\n", fast, normal, slow, verySlow);
+						fast = normal = slow = verySlow = 0;
+					}
+					totalMs = 0.0;
+					frames = 0;
+				}
+			}
+			last = now;
+		}
 	}
 }
 
@@ -1369,38 +1751,33 @@ void GLRenderer::drawSky()
 		return;
 	}
 
-	glUseProgram(m_skyShader->program);
+	useProgramCached(m_skyShader->program);
 	glUniformMatrix4fv(m_skyShader->viewProjection, 1, GL_FALSE, m_skyViewProjection.m);
 	glUniform3f(m_skyShader->cameraPosition, m_camera.position.x, m_camera.position.y, m_camera.position.z);
 	float scale = std::max(m_camera.farPlane * 0.45f, 100.0f);
 	glUniform1f(m_skyShader->scale, scale);
 	glUniform1i(m_skyShader->sky, 0);
 
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, m_skyBox);
+	bindTextureCached(0, GL_TEXTURE_CUBE_MAP, m_skyBox);
 
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(GL_FALSE);
+	// Drawn after opaque geometry: depth testing culls sky fragments behind
+	// the scene before shading. The cube sits inside the far plane, so the
+	// LEQUAL test from beginFrame passes only where nothing opaque wrote.
+	glDepthFunc(GL_LEQUAL);
+	setDepthTest(true);
+	setDepthWrite(false);
 	// The camera is inside the cube: cull the outward-facing triangles so each
 	// direction is covered by exactly one face (no overdraw or seams).
-	glEnable(GL_CULL_FACE);
-	glCullFace(GL_BACK);
-	glDisable(GL_BLEND);
+	setCullEnabled(true);
+	applyBlendMode(BlendMode::None);
 
-	glBindBuffer(GL_ARRAY_BUFFER, m_skyShader->cubeVertexBuffer);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, x)));
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_skyShader->cubeIndexBuffer);
+	setupAttribs(AttribLayout::Sky, m_skyShader->cubeVertexBuffer);
+	setElementBuffer(m_skyShader->cubeIndexBuffer);
 	glDrawElements(GL_TRIANGLES, m_skyShader->cubeIndexCount, GL_UNSIGNED_INT, nullptr);
-	glDisableVertexAttribArray(0);
 
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-
-	glDepthMask(GL_TRUE);
-	glEnable(GL_DEPTH_TEST);
-	glEnable(GL_CULL_FACE);
-	glCullFace(GL_BACK);
+	setDepthWrite(true);
+	setDepthTest(true);
+	setCullEnabled(true);
 }
 
 void GLRenderer::setSkyBox(const TextureRef& cubeMap)
@@ -1423,8 +1800,296 @@ void GLRenderer::clearSkyBox()
 	m_skyBox = 0;
 }
 
+void GLRenderer::setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays)
+{
+	// Textures arrive already uploaded by loadTexture; only the refs are kept.
+	m_sunTexture = sun;
+	m_moonTexture = moon;
+	m_sunRaysTexture = sunRays;
+}
+
+void GLRenderer::ensureCelestialMeshes()
+{
+	if (!m_billboardMesh) {
+		MeshData quad;
+		const float positions[4][3] = {{-0.5f, -0.5f, 0.0f}, {0.5f, -0.5f, 0.0f}, {0.5f, 0.5f, 0.0f}, {-0.5f, 0.5f, 0.0f}};
+		const float uvs[4][2] = {{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}};
+		for (int i = 0; i < 4; ++i) {
+			Vertex vertex;
+			vertex.x = positions[i][0];
+			vertex.y = positions[i][1];
+			vertex.z = positions[i][2];
+			vertex.nz = 1.0f;
+			vertex.u = uvs[i][0];
+			vertex.v = uvs[i][1];
+			quad.vertices.push_back(vertex);
+		}
+		quad.indices = {0, 1, 2, 0, 2, 3};
+		m_billboardMesh = createMesh(quad);
+	}
+
+	if (!m_starsMesh) {
+		// 3000 tangent-plane quads on a unit sphere, mirroring RbxSky's starfield
+		// distribution (brightness = uniform^2 + 0.3) without its real.str file.
+		MeshData stars;
+		std::mt19937 rng(1234);
+		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+		std::uniform_real_distribution<float> angleDist(0.0f, 2.0f * 3.14159265f);
+		for (int i = 0; i < 3000; ++i) {
+			const float z = 2.0f * unit(rng) - 1.0f;
+			const float theta = angleDist(rng);
+			const float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
+			const Vec3 position(r * std::cos(theta), z, r * std::sin(theta));
+			const float brightness = unit(rng) * unit(rng) + 0.3f;
+			const float gray = std::min(brightness / 1.3f, 1.0f);
+			const float half = 0.0008f * (0.7f + brightness);
+			const Vec3 reference = std::abs(position.y) < 0.9f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+			const Vec3 tangent1 = cross(position, reference).normalized();
+			const Vec3 tangent2 = cross(position, tangent1);
+			const std::uint32_t base = static_cast<std::uint32_t>(stars.vertices.size());
+			const Vec3 corners[4] = {position - tangent1 * half - tangent2 * half,
+				position + tangent1 * half - tangent2 * half, position + tangent1 * half + tangent2 * half,
+				position - tangent1 * half + tangent2 * half};
+			for (const Vec3& corner : corners) {
+				Vertex vertex;
+				vertex.x = corner.x;
+				vertex.y = corner.y;
+				vertex.z = corner.z;
+				vertex.nx = position.x;
+				vertex.ny = position.y;
+				vertex.nz = position.z;
+				vertex.color = packColor(Color4(gray, gray, gray, 1.0f));
+				stars.vertices.push_back(vertex);
+			}
+			stars.indices.insert(stars.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+		}
+		m_starsMesh = createMesh(stars);
+	}
+}
+
+void GLRenderer::drawCelestials()
+{
+	if (!m_initialised || (!m_sunTexture && !m_moonTexture && !m_sunRaysTexture && !m_light.starsVisible)) {
+		return;
+	}
+	ensureCelestialMeshes();
+	if (!m_billboardMesh) {
+		return;
+	}
+
+	// Same centre distance as the sky cube; OGRE ratios are against its 2700.
+	const float skyScale = std::max(m_camera.farPlane * 0.45f, 100.0f);
+	const float* view = m_camera.view.m;
+	const Vec3 right(view[0], view[4], view[8]);
+	const Vec3 up(view[1], view[5], view[9]);
+	const Vec3 forward(-view[2], -view[6], -view[10]);
+
+	auto queueBillboard = [&](const TextureRef& texture, const Vec3& direction, float size, const Color4& color,
+							  BlendMode blend) {
+		if (!texture || direction.length() < 0.001f || size <= 0.0f) {
+			return;
+		}
+		const Vec3 center = m_camera.position + direction.normalized() * skyScale;
+		Material material;
+		material.texture = texture;
+		material.color = color;
+		material.unlit = true;
+		material.blend = blend;
+		material.depthWrite = false;
+		material.doubleSided = true;
+		drawMesh(m_billboardMesh, material, Mat4::fromBasis(right * size, up * size, forward * size, center), false);
+	};
+
+	const float clampedDegrees = std::clamp(m_light.sunAngularSize, 0.0f, 179.0f);
+	const float sunSize = 2.0f * skyScale * std::tan(clampedDegrees * 3.14159265f / 360.0f);
+	queueBillboard(m_sunTexture, m_light.sunPosition, sunSize, m_light.sunTint, BlendMode::Additive);
+	if (m_light.sunRaysAlpha > 0.0f) {
+		const float alpha = m_light.sunRaysAlpha;
+		queueBillboard(
+			m_sunRaysTexture, m_light.sunPosition, sunSize, Color4(alpha, alpha, alpha, alpha),
+			BlendMode::Additive
+		);
+	}
+	const float moonBrightness = m_light.moonBrightness;
+	queueBillboard(
+		m_moonTexture, m_light.moonPosition, skyScale * (500.0f / 2700.0f),
+		Color4(moonBrightness, moonBrightness, moonBrightness, 1.0f), BlendMode::Additive
+	);
+
+	if (m_light.starsVisible && m_starsMesh) {
+		const float starScale = skyScale * (1000.0f / 2700.0f);
+		Material material;
+		material.color = Color4::white();
+		material.unlit = true;
+		material.useVertexColor = true;
+		material.blend = BlendMode::Alpha;
+		material.depthWrite = false;
+		material.doubleSided = true;
+		drawMesh(
+			m_starsMesh, material,
+			Mat4::fromBasis(
+				Vec3(starScale, 0.0f, 0.0f), Vec3(0.0f, starScale, 0.0f), Vec3(0.0f, 0.0f, starScale),
+				m_camera.position
+			),
+			false
+		);
+	}
+}
+
+void GLRenderer::invalidateStateCache()
+{
+	m_currentProgram = 0;
+	m_boundTextureIds = {~0u, ~0u, ~0u};
+	m_boundTextureTargets = {0, 0, 0};
+	m_activeTextureUnit = -1;
+	m_boundArrayBuffer = ~0u;
+	m_boundElementBuffer = ~0u;
+	m_attribStateValid = false;
+	m_depthTestValid = false;
+	m_depthWriteValid = false;
+	m_cullValid = false;
+	m_polygonOffsetValid = false;
+	m_blendValid = false;
+}
+
+void GLRenderer::useProgramCached(unsigned int program)
+{
+	if (program != m_currentProgram) {
+		glUseProgram(program);
+		m_currentProgram = program;
+	}
+}
+
+void GLRenderer::bindTextureCached(int unit, unsigned int target, unsigned int id)
+{
+	if (unit < 0 || unit > 2) {
+		return;
+	}
+	if (m_boundTextureIds[unit] == id && m_boundTextureTargets[unit] == target) {
+		return;
+	}
+	if (m_activeTextureUnit != unit) {
+		glActiveTexture(GL_TEXTURE0 + unit);
+		m_activeTextureUnit = unit;
+	}
+	glBindTexture(target, id);
+	m_boundTextureIds[unit] = id;
+	m_boundTextureTargets[unit] = target;
+	m_statistics.textureSwitches++;
+}
+
+void GLRenderer::setArrayBuffer(unsigned int buffer)
+{
+	if (buffer != m_boundArrayBuffer) {
+		glBindBuffer(GL_ARRAY_BUFFER, buffer);
+		m_boundArrayBuffer = buffer;
+	}
+}
+
+void GLRenderer::setElementBuffer(unsigned int buffer)
+{
+	if (buffer != m_boundElementBuffer) {
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffer);
+		m_boundElementBuffer = buffer;
+	}
+}
+
+void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
+{
+	setArrayBuffer(vertexBuffer);
+	if (m_attribStateValid && m_attribLayout == layout && m_attribBuffer == vertexBuffer) {
+		return;
+	}
+	const GLsizei stride = static_cast<GLsizei>(sizeof(Vertex));
+	auto attrib = [stride](int index, GLint size, GLenum type, GLboolean normalized, std::size_t offset) {
+		glEnableVertexAttribArray(index);
+		glVertexAttribPointer(index, size, type, normalized, stride, reinterpret_cast<void*>(offset));
+	};
+	switch (layout) {
+	case AttribLayout::Mesh:
+		attrib(0, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		attrib(1, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, nx));
+		attrib(2, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
+		attrib(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, color));
+		break;
+	case AttribLayout::Shadow:
+	case AttribLayout::Sky:
+		attrib(0, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+		glDisableVertexAttribArray(3);
+		break;
+	case AttribLayout::Sprite:
+		attrib(0, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		attrib(1, 2, GL_FLOAT, GL_FALSE, offsetof(Vertex, u));
+		attrib(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, color));
+		glDisableVertexAttribArray(3);
+		break;
+	}
+	m_attribLayout = layout;
+	m_attribBuffer = vertexBuffer;
+	m_attribStateValid = true;
+}
+
+void GLRenderer::setDepthTest(bool enabled)
+{
+	if (!m_depthTestValid || m_depthTest != enabled) {
+		if (enabled) {
+			glEnable(GL_DEPTH_TEST);
+		}
+		else {
+			glDisable(GL_DEPTH_TEST);
+		}
+		m_depthTest = enabled;
+		m_depthTestValid = true;
+	}
+}
+
+void GLRenderer::setDepthWrite(bool enabled)
+{
+	if (!m_depthWriteValid || m_depthWrite != enabled) {
+		glDepthMask(enabled ? GL_TRUE : GL_FALSE);
+		m_depthWrite = enabled;
+		m_depthWriteValid = true;
+	}
+}
+
+void GLRenderer::setCullEnabled(bool enabled)
+{
+	if (!m_cullValid || m_cullEnabled != enabled) {
+		if (enabled) {
+			glEnable(GL_CULL_FACE);
+		}
+		else {
+			glDisable(GL_CULL_FACE);
+		}
+		m_cullEnabled = enabled;
+		m_cullValid = true;
+	}
+}
+
+void GLRenderer::setPolygonOffset(float factor, float units)
+{
+	if (m_polygonOffsetValid && m_polygonOffsetFactor == factor && m_polygonOffsetUnits == units) {
+		return;
+	}
+	if (factor == 0.0f && units == 0.0f) {
+		glDisable(GL_POLYGON_OFFSET_FILL);
+	}
+	else {
+		glEnable(GL_POLYGON_OFFSET_FILL);
+		glPolygonOffset(factor, units);
+	}
+	m_polygonOffsetFactor = factor;
+	m_polygonOffsetUnits = units;
+	m_polygonOffsetValid = true;
+}
+
 void GLRenderer::applyBlendMode(BlendMode blend)
 {
+	if (m_blendValid && m_blendMode == blend) {
+		return;
+	}
 	switch (blend) {
 	case BlendMode::None:
 		glDisable(GL_BLEND);
@@ -1438,6 +2103,54 @@ void GLRenderer::applyBlendMode(BlendMode blend)
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE);
 		break;
 	}
+	m_blendMode = blend;
+	m_blendValid = true;
+}
+
+void GLRenderer::uploadFrameUniforms()
+{
+	if (!m_meshShader || !m_meshShader->program) {
+		return;
+	}
+	useProgramCached(m_meshShader->program);
+	MeshShader& shader = *m_meshShader;
+	glUniformMatrix4fv(shader.viewProjection, 1, GL_FALSE, m_viewProjection.m);
+	glUniform1i(shader.texture, 0);
+	glUniform1i(shader.shadowMap, 1);
+	glUniform1i(shader.envMap, 2);
+	glUniform3f(shader.ambientTop, m_light.ambientTop.r, m_light.ambientTop.g, m_light.ambientTop.b);
+	glUniform3f(shader.ambientBottom, m_light.ambientBottom.r, m_light.ambientBottom.g, m_light.ambientBottom.b);
+	Vec3 sunDirection = m_light.direction.normalized();
+	glUniform3f(shader.sunDirection, sunDirection.x, sunDirection.y, sunDirection.z);
+	glUniform3f(shader.sunColor, m_light.color.r, m_light.color.g, m_light.color.b);
+	glUniform3f(shader.cameraPosition, m_camera.position.x, m_camera.position.y, m_camera.position.z);
+	glUniform1f(shader.shadowBias, m_light.shadowBias);
+	glUniform1f(shader.shadowSlopeBias, m_light.shadowBetterBias ? m_light.shadowSlopeBias : 0.0f);
+	glUniform1f(shader.shadowNormalBias, m_light.shadowBetterBias ? m_light.shadowNormalBias : 0.0f);
+	float texelX = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.columns));
+	float texelY = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.rows));
+	glUniform2f(shader.shadowTexelSize, texelX, texelY);
+	glUniform1i(shader.cascadeCount, m_activeCascadeCount);
+	if (m_shadowsActive) {
+		glUniformMatrix4fv(shader.cascadeViewProjection, 4, GL_FALSE, m_cascadeViewProjections[0].m);
+		glUniform4f(
+			shader.cascadeOffsetX, 0.0f, m_shadowMap.columns > 1 ? 1.0f : 0.0f, 0.0f,
+			m_shadowMap.columns > 1 ? 1.0f : 0.0f
+		);
+		glUniform4f(
+			shader.cascadeOffsetY, 0.0f, 0.0f, m_shadowMap.rows > 1 ? 1.0f : 0.0f,
+			m_shadowMap.rows > 1 ? 1.0f : 0.0f
+		);
+		glUniform4f(
+			shader.cascadeSplits, m_cascadeSplits[0], m_cascadeSplits[1], m_cascadeSplits[2],
+			m_cascadeSplits[3]
+		);
+		glUniform2f(
+			shader.cascadeUvScale, 1.0f / static_cast<float>(m_shadowMap.columns),
+			1.0f / static_cast<float>(m_shadowMap.rows)
+		);
+		bindTextureCached(1, GL_TEXTURE_2D, m_shadowMap.texture);
+	}
 }
 
 void GLRenderer::drawIndexed(
@@ -1450,119 +2163,40 @@ void GLRenderer::drawIndexed(
 	}
 
 	if (m_meshShader && m_meshShader->program != 0) {
-		glUseProgram(m_meshShader->program);
-		glUniformMatrix4fv(m_meshShader->model, 1, GL_FALSE, transform.m);
-		glUniformMatrix4fv(m_meshShader->viewProjection, 1, GL_FALSE, m_viewProjection.m);
-		glUniform4f(m_meshShader->color, material.color.r, material.color.g, material.color.b, material.color.a);
-		glUniform1i(m_meshShader->texture, 0);
-		glUniform1i(m_meshShader->hasTexture, material.texture ? 1 : 0);
-		glUniform1i(m_meshShader->unlit, material.unlit ? 1 : 0);
-		glUniform1i(m_meshShader->useVertexColor, useVertexColor ? 1 : 0);
-		glUniform1i(m_meshShader->alphaTest, material.alphaTest ? 1 : 0);
-		glUniform3f(m_meshShader->ambientTop, m_light.ambientTop.r, m_light.ambientTop.g, m_light.ambientTop.b);
-		glUniform3f(
-			m_meshShader->ambientBottom, m_light.ambientBottom.r, m_light.ambientBottom.g,
-			m_light.ambientBottom.b
-		);
-		glUniform3f(m_meshShader->sunDirection, m_light.direction.x, m_light.direction.y, m_light.direction.z);
-		glUniform3f(m_meshShader->sunColor, m_light.color.r, m_light.color.g, m_light.color.b);
-		glUniformMatrix4fv(
-			m_meshShader->cascadeViewProjection, 4, GL_FALSE, m_cascadeViewProjections[0].m
-		);
-		glUniform4f(
-			m_meshShader->cascadeOffsetX, 0.0f, m_shadowMap.columns > 1 ? 1.0f : 0.0f, 0.0f,
-			m_shadowMap.columns > 1 ? 1.0f : 0.0f
-		);
-		glUniform4f(
-			m_meshShader->cascadeOffsetY, 0.0f, 0.0f, m_shadowMap.rows > 1 ? 1.0f : 0.0f,
-			m_shadowMap.rows > 1 ? 1.0f : 0.0f
-		);
-		glUniform4f(
-			m_meshShader->cascadeSplits, m_cascadeSplits[0], m_cascadeSplits[1], m_cascadeSplits[2],
-			m_cascadeSplits[3]
-		);
-		glUniform2f(
-			m_meshShader->cascadeUvScale, 1.0f / static_cast<float>(m_shadowMap.columns),
-			1.0f / static_cast<float>(m_shadowMap.rows)
-		);
-		glUniform1i(m_meshShader->cascadeCount, m_activeCascadeCount);
-		glUniform3f(m_meshShader->cameraPosition, m_camera.position.x, m_camera.position.y, m_camera.position.z);
-		glUniform1i(m_meshShader->shadowMap, 1);
-		glUniform1i(m_meshShader->shadowsEnabled, m_shadowsActive && !material.unlit ? 1 : 0);
-		glUniform1f(m_meshShader->shadowBias, m_light.shadowBias);
-		glUniform1f(
-			m_meshShader->shadowSlopeBias, m_light.shadowBetterBias ? m_light.shadowSlopeBias : 0.0f
-		);
-		glUniform1f(
-			m_meshShader->shadowNormalBias, m_light.shadowBetterBias ? m_light.shadowNormalBias : 0.0f
-		);
-		float texelX = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.columns));
-		float texelY = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.rows));
-		glUniform2f(m_meshShader->shadowTexelSize, texelX, texelY);
-		glUniform1i(m_meshShader->shadowPcf, std::clamp(m_light.shadowPcfQuality, 0, 3));
+		useProgramCached(m_meshShader->program);
+		MeshShader& shader = *m_meshShader;
+		glUniformMatrix4fv(shader.model, 1, GL_FALSE, transform.m);
+		glUniform4f(shader.color, material.color.r, material.color.g, material.color.b, material.color.a);
+		glUniform1i(shader.hasTexture, material.texture ? 1 : 0);
+		glUniform1i(shader.unlit, material.unlit ? 1 : 0);
+		glUniform1i(shader.useVertexColor, useVertexColor ? 1 : 0);
+		glUniform1i(shader.alphaTest, material.alphaTest ? 1 : 0);
+		glUniform1i(shader.shadowsEnabled, m_shadowsActive && !material.unlit ? 1 : 0);
+		glUniform1f(shader.specular, material.specular);
+		glUniform1f(shader.shininess, material.shininess);
+		glUniform1f(shader.reflect, m_skyBox ? material.reflect : 0.0f);
 		if (material.texture) {
-			glActiveTexture(GL_TEXTURE0);
-			glBindTexture(GL_TEXTURE_2D, static_cast<GLTexture*>(material.texture.get())->id);
-			m_statistics.textureSwitches++;
+			bindTextureCached(0, GL_TEXTURE_2D, static_cast<GLTexture*>(material.texture.get())->id);
 		}
-		if (m_shadowsActive) {
-			glActiveTexture(GL_TEXTURE1);
-			glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture);
-			glActiveTexture(GL_TEXTURE0);
+		if (material.reflect > 0.0f && m_skyBox) {
+			bindTextureCached(2, GL_TEXTURE_CUBE_MAP, m_skyBox);
 		}
 	}
 
-	if (material.depthTest) {
-		glEnable(GL_DEPTH_TEST);
-	}
-	else {
-		glDisable(GL_DEPTH_TEST);
-	}
-	glDepthMask(material.depthWrite ? GL_TRUE : GL_FALSE);
-	if (material.doubleSided) {
-		glDisable(GL_CULL_FACE);
-	}
-	else {
-		glEnable(GL_CULL_FACE);
-	}
+	setDepthTest(material.depthTest);
+	setDepthWrite(material.depthWrite);
+	setCullEnabled(!material.doubleSided);
 	applyBlendMode(material.blend);
-	if (material.polygonOffset != 0.0f) {
-		glEnable(GL_POLYGON_OFFSET_FILL);
-		glPolygonOffset(material.polygonOffset, material.polygonOffset);
-	}
-	else {
-		glDisable(GL_POLYGON_OFFSET_FILL);
-	}
+	setPolygonOffset(material.polygonOffset, material.polygonOffset);
 
-	glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, x)));
-	glEnableVertexAttribArray(1);
-	glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, nx)));
-	glEnableVertexAttribArray(2);
-	glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, u)));
-	glEnableVertexAttribArray(3);
-	glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, color)));
-
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffer);
+	setupAttribs(AttribLayout::Mesh, vertexBuffer);
+	setElementBuffer(indexBuffer);
 	if (lines) {
 		glDrawElements(GL_LINES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
 	}
 	else {
 		glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
 	}
-
-	glDisableVertexAttribArray(0);
-	glDisableVertexAttribArray(1);
-	glDisableVertexAttribArray(2);
-	glDisableVertexAttribArray(3);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-
-	// Material state is per-draw; do not leak it into later draws.
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(GL_TRUE);
-	glEnable(GL_CULL_FACE);
 
 	m_statistics.drawCalls++;
 	m_statistics.triangles += lines ? 0 : indexCount / 3;
@@ -1588,13 +2222,6 @@ void GLRenderer::drawTriangles(
 		return;
 	}
 
-	MeshData data;
-	data.vertices = vertices;
-	data.indices = indices;
-	MeshRef mesh = createMeshInternal(data, false);
-	if (!mesh) {
-		return;
-	}
 	Material material;
 	material.color = color;
 	material.unlit = true;
@@ -1602,7 +2229,13 @@ void GLRenderer::drawTriangles(
 	material.blend = blend;
 	material.depthWrite = blend == BlendMode::None;
 
-	m_pendingMeshes.push_back({mesh, material, transform, false});
+	PendingMesh pending;
+	pending.transient = true;
+	pending.cpuVertices = vertices;
+	pending.cpuIndices = indices;
+	pending.material = material;
+	pending.transform = transform;
+	m_pendingMeshes.push_back(std::move(pending));
 }
 
 void GLRenderer::drawLines(
@@ -1613,13 +2246,6 @@ void GLRenderer::drawLines(
 		return;
 	}
 
-	MeshData data;
-	data.vertices = vertices;
-	data.indices = indices;
-	MeshRef mesh = createMeshInternal(data, false);
-	if (!mesh) {
-		return;
-	}
 	// The mesh shader is used with an unlit material; the caller already
 	// supplied per-vertex colors.
 	Material material;
@@ -1628,7 +2254,14 @@ void GLRenderer::drawLines(
 	material.blend = BlendMode::Alpha;
 	material.depthWrite = false;
 
-	m_pendingMeshes.push_back({mesh, material, transform, true});
+	PendingMesh pending;
+	pending.transient = true;
+	pending.lines = true;
+	pending.cpuVertices = vertices;
+	pending.cpuIndices = indices;
+	pending.material = material;
+	pending.transform = transform;
+	m_pendingMeshes.push_back(std::move(pending));
 }
 
 void GLRenderer::begin2D(int width, int height)
@@ -1686,17 +2319,22 @@ void GLRenderer::flushSprites()
 	projection.m[5] = -projection.m[5];
 	projection.m[13] = 1.0f;
 
-	glUseProgram(m_spriteShader->program);
+	// 2D draws at native window resolution even when the 3D scene above
+	// rendered into the scaled internal framebuffer.
+	glViewport(0, 0, m_viewportWidth, m_viewportHeight);
+	useProgramCached(m_spriteShader->program);
 	glUniformMatrix4fv(m_spriteShader->projection, 1, GL_FALSE, projection.m);
 	glUniform1i(m_spriteShader->texture, 0);
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(GL_FALSE);
-	glDisable(GL_CULL_FACE);
+	setDepthTest(false);
+	setDepthWrite(false);
+	setCullEnabled(false);
 
 	TextureRef currentTexture;
 	BlendMode currentBlend = BlendMode::Alpha;
-	std::vector<Vertex> vertices;
-	std::vector<std::uint32_t> indices;
+	std::vector<Vertex>& vertices = m_spriteVertices;
+	std::vector<std::uint32_t>& indices = m_spriteIndices;
+	vertices.clear();
+	indices.clear();
 
 	auto flushBatch = [&]() {
 		if (!vertices.empty() && currentTexture) {
@@ -1759,11 +2397,10 @@ void GLRenderer::flushSprites()
 	}
 	flushBatch();
 
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(GL_TRUE);
-	glEnable(GL_CULL_FACE);
-	glDisable(GL_BLEND);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	setDepthTest(true);
+	setDepthWrite(true);
+	setCullEnabled(true);
+	applyBlendMode(BlendMode::None);
 	m_pendingSprites.clear();
 }
 
@@ -1777,31 +2414,20 @@ void GLRenderer::flushSpriteBatch(
 	}
 
 	applyBlendMode(blend);
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, static_cast<GLTexture*>(texture.get())->id);
+	bindTextureCached(0, GL_TEXTURE_2D, static_cast<GLTexture*>(texture.get())->id);
 
-	glBindBuffer(GL_ARRAY_BUFFER, m_spriteShader->vertexBuffer);
+	setArrayBuffer(m_spriteShader->vertexBuffer);
 	glBufferData(
 		GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(vertices.size() * sizeof(Vertex)), vertices.data(), GL_DYNAMIC_DRAW
 	);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	setElementBuffer(0);
 
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, x)));
-	glEnableVertexAttribArray(1);
-	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, u)));
-	glEnableVertexAttribArray(2);
-	glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), reinterpret_cast<void*>(offsetof(Vertex, color)));
+	setupAttribs(AttribLayout::Sprite, m_spriteShader->vertexBuffer);
 
 	glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, indices.data());
 
-	glDisableVertexAttribArray(0);
-	glDisableVertexAttribArray(1);
-	glDisableVertexAttribArray(2);
-
 	m_statistics.drawCalls++;
 	m_statistics.triangles += indices.size() / 3;
-	m_statistics.textureSwitches++;
 }
 
 std::string GLRenderer::backendName() const
