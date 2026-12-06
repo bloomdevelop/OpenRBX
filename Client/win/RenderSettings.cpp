@@ -37,6 +37,10 @@ static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::Sha
 	"Shadow", "General", &CRenderSettings::getShadowMode, &CRenderSettings::setShadowMode
 );
 
+static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::ShadowTechnique> prop_ShadowTechnique(
+	"ShadowTechnique", "Shadow", &CRenderSettings::getShadowTechnique, &CRenderSettings::setShadowTechnique
+);
+
 static RBX::Reflection::PropDescriptor<CRenderSettings, int> prop_ShadowMapSize(
 	"ShadowMapSize", "Shadow", &CRenderSettings::getShadowMapSize, &CRenderSettings::setShadowMapSize
 );
@@ -220,13 +224,22 @@ RBX::Reflection::EnumDesc<CRenderSettings::ShadowMode>::EnumDesc()
 	addPair(CRenderSettings::c_shadowModeOff, "Off");
 }
 
+template <>
+RBX::Reflection::EnumDesc<CRenderSettings::ShadowTechnique>::EnumDesc()
+	: EnumDescriptor("ShadowTechnique", typeid(CRenderSettings::ShadowTechnique))
+{
+	addPair(CRenderSettings::c_shadowTechniqueShadowMap, "Shadow Map");
+	addPair(CRenderSettings::c_shadowTechniqueStencil, "Stencil");
+}
+
 CRenderSettings::CRenderSettings()
 	: m_graphicsMode(c_graphicsModeAutomatic), m_bevelMode(c_bevelModeAutomatic),
 	  m_antialiasingMode(c_antialiasingModeOff), m_shadowMode(c_shadowModeAutomatic),
 	  m_frameRateManagerMode(c_frameRateManagerModeAutomatic), m_minShadingQuality(defaultMinShadingQuality),
 	  m_maxShadingQuality(defaultMaxShadingQuality), m_minMeshDetail(defaultMinMeshDetail),
 	  m_maxMeshDetail(defaultMaxMeshDetail), m_delaySwapBuffer(true), m_fullscreenSize(defaultFullscreenSize()),
-	  m_windowSize(defaultWindowSize), m_shadowMapSize(1024), m_shadowBias(0.0005f), m_shadowDistance(200.0f),
+	  m_windowSize(defaultWindowSize), m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024),
+	  m_shadowBias(0.0005f), m_shadowDistance(200.0f),
 	  m_shadowFrustumFit(true), m_shadowTexelSnap(true), m_shadowPcfQuality(2), m_shadowBetterBias(true),
 	  m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f), m_shadowCascadeCount(4)
 {
@@ -358,6 +371,17 @@ void CRenderSettings::setShadowMode(ShadowMode value)
 			RBX::ViewBase::getShadowsEnabled() = enabled;
 			raisePropertyChanged(prop_Shadow);
 		}
+	}
+}
+
+void CRenderSettings::setShadowTechnique(ShadowTechnique value)
+{
+	if (!RBX::Reflection::EnumDesc<ShadowTechnique>::singleton().isValue(static_cast<int>(value))) {
+		value = c_shadowTechniqueShadowMap;
+	}
+	if (value != m_shadowTechnique) {
+		m_shadowTechnique = value;
+		raisePropertyChanged(prop_ShadowTechnique);
 	}
 }
 

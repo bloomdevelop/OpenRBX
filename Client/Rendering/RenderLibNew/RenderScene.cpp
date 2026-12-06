@@ -223,9 +223,10 @@ void RenderScene::setThrottle(float t, float m, bool s, float c)
 
 void RenderScene::setShadowSettings(bool enabled, int mapSize, float bias, float distance,
 	bool frustumFit, bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias,
-	int cascadeCount)
+	int cascadeCount, RBX::Graphics::ShadowTechnique technique)
 {
 	glShadowsEnabled = enabled;
+	glShadowTechnique = technique;
 	glShadowMapSize = mapSize;
 	glShadowBias = bias;
 	glShadowDistance = distance;
@@ -361,6 +362,7 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		);
 	}
 	light.shadowsEnabled = glShadowsEnabled;
+	light.shadowTechnique = glShadowTechnique;
 	light.shadowMapSize = glShadowMapSize;
 	light.shadowBias = glShadowBias;
 	light.shadowDistance = glShadowDistance;
@@ -390,7 +392,9 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		skyParametersRef.physicallyCorrect ? skyParametersRef.trueMoonPosition : skyParametersRef.moonPosition;
 	light.moonPosition = RBX::Graphics::Vec3(moonPosition.x, moonPosition.y, moonPosition.z);
 	light.moonBrightness = std::max(0.0f, std::min(1.0f - skyParametersRef.skyAmbient.g + 0.1f, 1.0f));
-	light.starsVisible = skyParametersRef.moonPosition.y > -0.3f;
+	// Stars only once the sun is below the horizon (civil twilight); the
+	// moon test alone left them drawn in full daylight for some phases.
+	light.starsVisible = moonPosition.y > -0.3f && sunPosition.y < -0.06f;
 	light.sunAngularSize = glSunAngularSize;
 
 	renderer->beginFrame(graphicsCamera, light);
@@ -436,7 +440,9 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		if (!aabbIntersectsFrustum(worldBounds, frustumPlanes)) {
 			// Off-screen casters still cast shadows into the view.
 			if (chunk->castsShadows() && materialLevel->transparent() <= 0.0f) {
-				renderer->drawMesh(glMesh, RBX::Graphics::Material(), transform, true);
+				RBX::Graphics::Material shadowMaterial;
+				shadowMaterial.castShadows = chunk->castsShadows();
+				renderer->drawMesh(glMesh, shadowMaterial, transform, true);
 			}
 			continue;
 		}
@@ -449,6 +455,7 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		float transparency = materialLevel->transparent();
 		graphicsMaterial.color = RBX::Graphics::Color4(color.r, color.g, color.b, 1.0f - transparency);
 		graphicsMaterial.unlit = false;
+		graphicsMaterial.castShadows = chunk->castsShadows();
 		graphicsMaterial.depthWrite = transparency <= 0.0f;
 		graphicsMaterial.depthTest = true;
 		graphicsMaterial.polygonOffset = chunk->polygonOffset * 10.0f;

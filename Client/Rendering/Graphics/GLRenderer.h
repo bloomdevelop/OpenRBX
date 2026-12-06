@@ -13,6 +13,23 @@ namespace RBX::Graphics {
 class GLMesh;
 class GLTexture;
 
+/**
+ CPU-side triangle/edge description used to build shadow volumes. Built once
+ per mesh; silhouettes are selected against the current light each frame.
+ */
+struct ShadowGeometry
+{
+	struct Edge
+	{
+		std::uint32_t vertex[2] = {0, 0};
+		int face[2] = {-1, -1};
+	};
+
+	std::vector<Vec3> positions;
+	std::vector<std::uint32_t> indices;
+	std::vector<Edge> edges;
+};
+
 class GLRenderer : public Renderer
 {
 public:
@@ -69,6 +86,7 @@ private:
 	struct ShadowShader;
 	struct SkyShader;
 	struct SpriteShader;
+	struct StencilShader;
 
 	struct ShadowMap
 	{
@@ -121,6 +139,7 @@ private:
 	void drawCelestials();
 	void ensureCelestialMeshes();
 	void renderShadowPass();
+	void renderStencilShadows();
 	void uploadFrameUniforms();
 	void createSceneFramebuffer();
 	void destroySceneFramebuffer();
@@ -135,6 +154,7 @@ private:
 		Shadow,
 		Sky,
 		Sprite,
+		Position,
 	};
 	void invalidateStateCache();
 	void useProgramCached(unsigned int program);
@@ -164,6 +184,9 @@ private:
 	std::unique_ptr<ShadowShader> m_shadowShader;
 	std::unique_ptr<SkyShader> m_skyShader;
 	std::unique_ptr<SpriteShader> m_spriteShader;
+	std::unique_ptr<StencilShader> m_stencilShader;
+	int m_stencilBits = 0;
+	bool m_stencilWarningShown = false;
 
 	unsigned int m_skyBox = 0;
 	TextureRef m_skyBoxTexture;
@@ -194,6 +217,9 @@ private:
 	// Scratch buffers reused every frame (cleared, never shrunk).
 	std::vector<ShadowCaster> m_shadowCasters;
 	std::vector<Mat4> m_shadowInstanceModels;
+	std::vector<Vec3> m_shadowWorldPositions;
+	std::vector<unsigned char> m_shadowFacing;
+	std::vector<Vec3> m_stencilVolumeVertices;
 	std::vector<Vertex> m_spriteVertices;
 	std::vector<std::uint32_t> m_spriteIndices;
 
@@ -212,6 +238,7 @@ private:
 	unsigned int m_sceneFramebuffer = 0;
 	unsigned int m_sceneColorTexture = 0;
 	unsigned int m_sceneDepthTexture = 0;
+	unsigned int m_sceneDepthStencilBuffer = 0;
 	int m_renderWidth = 0;
 	int m_renderHeight = 0;
 	int m_shadowFilterApplied = -1;

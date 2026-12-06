@@ -50,6 +50,12 @@ public:
 		c_shadowModeOff,
 	};
 
+	enum ShadowTechnique
+	{
+		c_shadowTechniqueShadowMap,
+		c_shadowTechniqueStencil,
+	};
+
 	enum AntialiasingMode
 	{
 		c_antialiasingModeAutomatic,
@@ -94,6 +100,8 @@ public:
 	void setBevelMode(BevelMode value);
 	void setAntialiasingMode(AntialiasingMode value);
 	void setShadowMode(ShadowMode value);
+	ShadowTechnique getShadowTechnique() const { return m_shadowTechnique; }
+	void setShadowTechnique(ShadowTechnique value);
 	int getShadowMapSize() const { return m_shadowMapSize; }
 	void setShadowMapSize(int value);
 	float getShadowBias() const { return m_shadowBias; }
@@ -133,6 +141,7 @@ public:
 	std::string m_profileName;
 	G3D::Vector2int16 m_fullscreenSize;
 	G3D::Vector2int16 m_windowSize;
+	ShadowTechnique m_shadowTechnique;
 	int m_shadowMapSize;
 	float m_shadowBias;
 	float m_shadowDistance;

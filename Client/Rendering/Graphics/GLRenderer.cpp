@@ -23,6 +23,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace RBX::Graphics {
@@ -215,6 +216,26 @@ void main()
 const char* shadowFragmentShader = R"(#version 120
 void main()
 {
+}
+)";
+
+const char* stencilVolumeVertexShader = R"(#version 120
+attribute vec3 a_position;
+
+uniform mat4 u_viewProjection;
+
+void main()
+{
+	gl_Position = u_viewProjection * vec4(a_position, 1.0);
+}
+)";
+
+const char* stencilModulateFragmentShader = R"(#version 120
+uniform vec4 u_shadowColor;
+
+void main()
+{
+	gl_FragColor = u_shadowColor;
 }
 )";
 
@@ -442,6 +463,45 @@ bool loadBlitFunction()
 	return blitFramebuffer != nullptr;
 }
 
+// Used only for the scene FBO's depth/stencil attachment; stencil shadows on
+// the default framebuffer need none of these entry points.
+GL::PFNGLGENRENDERBUFFERSPROC genRenderbuffers = nullptr;
+GL::PFNGLDELETERENDERBUFFERSPROC deleteRenderbuffers = nullptr;
+GL::PFNGLBINDRENDERBUFFERPROC bindRenderbuffer = nullptr;
+GL::PFNGLRENDERBUFFERSTORAGEPROC renderbufferStorage = nullptr;
+GL::PFNGLFRAMEBUFFERRENDERBUFFERPROC framebufferRenderbuffer = nullptr;
+
+bool loadRenderbufferFunctions()
+{
+	if (genRenderbuffers) {
+		return true;
+	}
+	void* (*getProcAddress)(const char*) = GL::platformGetProcAddress();
+	if (!getProcAddress) {
+		return false;
+	}
+	genRenderbuffers = reinterpret_cast<GL::PFNGLGENRENDERBUFFERSPROC>(getProcAddress("glGenRenderbuffers"));
+	deleteRenderbuffers = reinterpret_cast<GL::PFNGLDELETERENDERBUFFERSPROC>(getProcAddress("glDeleteRenderbuffers"));
+	bindRenderbuffer = reinterpret_cast<GL::PFNGLBINDRENDERBUFFERPROC>(getProcAddress("glBindRenderbuffer"));
+	renderbufferStorage = reinterpret_cast<GL::PFNGLRENDERBUFFERSTORAGEPROC>(getProcAddress("glRenderbufferStorage"));
+	framebufferRenderbuffer =
+		reinterpret_cast<GL::PFNGLFRAMEBUFFERRENDERBUFFERPROC>(getProcAddress("glFramebufferRenderbuffer"));
+	return genRenderbuffers && deleteRenderbuffers && bindRenderbuffer && renderbufferStorage && framebufferRenderbuffer;
+}
+
+GL::PFNGLSTENCILOPSEPARATEPROC stencilOpSeparate = nullptr;
+
+bool loadStencilFunctions()
+{
+	if (!stencilOpSeparate) {
+		void* (*getProcAddress)(const char*) = GL::platformGetProcAddress();
+		if (getProcAddress) {
+			stencilOpSeparate = reinterpret_cast<GL::PFNGLSTENCILOPSEPARATEPROC>(getProcAddress("glStencilOpSeparate"));
+		}
+	}
+	return stencilOpSeparate != nullptr;
+}
+
 void computeBounds(const MeshData& data, AABox& box)
 {
 	if (data.hasBounds) {
@@ -456,6 +516,51 @@ void computeBounds(const MeshData& data, AABox& box)
 		maximum = max(maximum, Vec3(vertex.x, vertex.y, vertex.z));
 	}
 	box = AABox(minimum, maximum);
+}
+
+std::shared_ptr<ShadowGeometry> buildShadowGeometry(const MeshData& data)
+{
+	auto geometry = std::make_shared<ShadowGeometry>();
+	geometry->positions.reserve(data.vertices.size());
+	for (const Vertex& vertex : data.vertices) {
+		geometry->positions.push_back(Vec3(vertex.x, vertex.y, vertex.z));
+	}
+	geometry->indices = data.indices;
+
+	// OGRE's EdgeListBuilder starts from shared triangle edges; only edges
+	// between a light-facing and a dark-facing triangle (or boundary edges of
+	// an open mesh) form the silhouette.
+	std::unordered_map<std::uint64_t, int> edgeIndices;
+	const std::size_t triangleCount = data.indices.size() / 3;
+	for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
+		const std::uint32_t a = data.indices[triangle * 3 + 0];
+		const std::uint32_t b = data.indices[triangle * 3 + 1];
+		const std::uint32_t c = data.indices[triangle * 3 + 2];
+		if (a == b || b == c || a == c || a >= data.vertices.size() || b >= data.vertices.size() ||
+			c >= data.vertices.size()) {
+			continue;
+		}
+		const std::uint32_t corners[3] = {a, b, c};
+		for (int corner = 0; corner < 3; ++corner) {
+			const std::uint32_t from = corners[corner];
+			const std::uint32_t to = corners[(corner + 1) % 3];
+			const std::uint64_t key = (static_cast<std::uint64_t>(std::min(from, to)) << 32) |
+				static_cast<std::uint64_t>(std::max(from, to));
+			auto found = edgeIndices.find(key);
+			if (found == edgeIndices.end()) {
+				ShadowGeometry::Edge edge;
+				edge.vertex[0] = from;
+				edge.vertex[1] = to;
+				edge.face[0] = static_cast<int>(triangle);
+				edgeIndices.emplace(key, static_cast<int>(geometry->edges.size()));
+				geometry->edges.push_back(edge);
+			}
+			else if (geometry->edges[found->second].face[1] < 0) {
+				geometry->edges[found->second].face[1] = static_cast<int>(triangle);
+			}
+		}
+	}
+	return geometry;
 }
 
 Vec3 transformPoint(const Mat4& matrix, const Vec3& point)
@@ -532,6 +637,7 @@ public:
 	GLuint indexBuffer = 0;
 	GLsizei indexCount = 0;
 	AABox m_bounds;
+	std::shared_ptr<ShadowGeometry> shadowGeometry;
 };
 
 struct GLRenderer::MeshShader
@@ -598,6 +704,16 @@ struct GLRenderer::SpriteShader
 	GLuint vertexBuffer = 0;
 };
 
+struct GLRenderer::StencilShader
+{
+	GLuint volumeProgram = 0;
+	GLint volumeViewProjection = -1;
+	GLuint modulateProgram = 0;
+	GLint shadowColor = -1;
+	GLuint volumeBuffer = 0;
+	GLuint quadBuffer = 0;
+};
+
 GLRenderer::GLRenderer() = default;
 
 GLRenderer::~GLRenderer()
@@ -620,6 +736,10 @@ bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 	}
 
 	m_context.makeCurrent();
+
+	GLint stencilBits = 0;
+	glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+	m_stencilBits = std::max(0, static_cast<int>(stencilBits));
 
 	createShaders();
 	if (!m_meshShader || !m_skyShader || !m_spriteShader || !m_meshShader->program || !m_skyShader->program || !m_spriteShader->program) {
@@ -778,6 +898,31 @@ void GLRenderer::createShaders()
 	m_spriteShader->projection = uniform(m_spriteShader->program, "u_projection");
 	m_spriteShader->texture = uniform(m_spriteShader->program, "u_texture");
 
+	// Stencil shadows: one pass builds the shadow volumes in the stencil
+	// buffer, a second multiplies the framebuffer outside those volumes.
+	m_stencilShader = std::make_unique<StencilShader>();
+	const char* stencilAttributes[] = {"a_position"};
+	m_stencilShader->volumeProgram =
+		linkProgram(stencilVolumeVertexShader, shadowFragmentShader, stencilAttributes, 1, error);
+	if (!m_stencilShader->volumeProgram) {
+		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL stencil volume shader: %s", error.c_str());
+	}
+	m_stencilShader->volumeViewProjection =
+		m_stencilShader->volumeProgram ? uniform(m_stencilShader->volumeProgram, "u_viewProjection") : -1;
+	m_stencilShader->modulateProgram =
+		linkProgram(stencilVolumeVertexShader, stencilModulateFragmentShader, stencilAttributes, 1, error);
+	if (!m_stencilShader->modulateProgram) {
+		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL stencil modulation shader: %s", error.c_str());
+	}
+	m_stencilShader->shadowColor =
+		m_stencilShader->modulateProgram ? uniform(m_stencilShader->modulateProgram, "u_shadowColor") : -1;
+	glGenBuffers(1, &m_stencilShader->volumeBuffer);
+	glGenBuffers(1, &m_stencilShader->quadBuffer);
+	const Vec3 quad[4] = {Vec3(-1.0f, -1.0f, 0.0f), Vec3(1.0f, -1.0f, 0.0f),
+						  Vec3(-1.0f, 1.0f, 0.0f), Vec3(1.0f, 1.0f, 0.0f)};
+	glBindBuffer(GL_ARRAY_BUFFER, m_stencilShader->quadBuffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+
 	glGenBuffers(1, &m_spriteShader->vertexBuffer);
 	glGenBuffers(1, &m_streamVertexBuffer);
 	glGenBuffers(1, &m_streamIndexBuffer);
@@ -813,6 +958,21 @@ void GLRenderer::destroyShaders()
 			glDeleteBuffers(1, &m_spriteShader->vertexBuffer);
 		}
 		m_spriteShader.reset();
+	}
+	if (m_stencilShader) {
+		if (m_stencilShader->volumeProgram) {
+			glDeleteProgram(m_stencilShader->volumeProgram);
+		}
+		if (m_stencilShader->modulateProgram) {
+			glDeleteProgram(m_stencilShader->modulateProgram);
+		}
+		if (m_stencilShader->volumeBuffer) {
+			glDeleteBuffers(1, &m_stencilShader->volumeBuffer);
+		}
+		if (m_stencilShader->quadBuffer) {
+			glDeleteBuffers(1, &m_stencilShader->quadBuffer);
+		}
+		m_stencilShader.reset();
 	}
 	if (m_streamVertexBuffer) {
 		glDeleteBuffers(1, &m_streamVertexBuffer);
@@ -966,21 +1126,38 @@ void GLRenderer::createSceneFramebuffer()
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-	glGenTextures(1, &m_sceneDepthTexture);
-	glBindTexture(GL_TEXTURE_2D, m_sceneDepthTexture);
-	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_renderWidth, m_renderHeight, 0, GL_DEPTH_COMPONENT,
-		GL_UNSIGNED_INT, nullptr
-	);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	// The scaled scene needs its own stencil buffer when shadow volumes are
+	// selected; the default framebuffer already has one from GLContext.
+	if (m_stencilBits > 0 && loadRenderbufferFunctions()) {
+		genRenderbuffers(1, &m_sceneDepthStencilBuffer);
+		bindRenderbuffer(GL_RENDERBUFFER, m_sceneDepthStencilBuffer);
+		renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_renderWidth, m_renderHeight);
+		bindRenderbuffer(GL_RENDERBUFFER, 0);
+	}
+	else {
+		glGenTextures(1, &m_sceneDepthTexture);
+		glBindTexture(GL_TEXTURE_2D, m_sceneDepthTexture);
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_renderWidth, m_renderHeight, 0, GL_DEPTH_COMPONENT,
+			GL_UNSIGNED_INT, nullptr
+		);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
 
 	shadowGenFramebuffers(1, &m_sceneFramebuffer);
 	shadowBindFramebuffer(GL_FRAMEBUFFER, m_sceneFramebuffer);
 	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_sceneColorTexture, 0);
-	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0);
+	if (m_sceneDepthStencilBuffer) {
+		framebufferRenderbuffer(
+			GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_sceneDepthStencilBuffer
+		);
+	}
+	else {
+		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0);
+	}
 	bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 	shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -1002,6 +1179,10 @@ void GLRenderer::destroySceneFramebuffer()
 	if (m_sceneColorTexture) {
 		glDeleteTextures(1, &m_sceneColorTexture);
 		m_sceneColorTexture = 0;
+	}
+	if (m_sceneDepthStencilBuffer) {
+		deleteRenderbuffers(1, &m_sceneDepthStencilBuffer);
+		m_sceneDepthStencilBuffer = 0;
 	}
 	if (m_sceneDepthTexture) {
 		glDeleteTextures(1, &m_sceneDepthTexture);
@@ -1141,6 +1322,7 @@ MeshRef GLRenderer::createMeshInternal(const MeshData& data, bool persistent)
 	auto mesh = std::make_shared<GLMesh>();
 	computeBounds(data, mesh->m_bounds);
 	mesh->indexCount = static_cast<GLsizei>(data.indices.size());
+	mesh->shadowGeometry = buildShadowGeometry(data);
 
 	glGenBuffers(1, &mesh->vertexBuffer);
 	glBindBuffer(GL_ARRAY_BUFFER, mesh->vertexBuffer);
@@ -1194,7 +1376,10 @@ void GLRenderer::beginFrame(const Camera& camera, const Light& light)
 		glViewport(0, 0, m_viewportWidth, m_viewportHeight);
 	}
 	glClearColor(camera.clearColor.r, camera.clearColor.g, camera.clearColor.b, camera.clearColor.a);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glClearStencil(0);
+	glStencilMask(0xFF);
+	glDisable(GL_STENCIL_TEST);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	glDepthFunc(GL_LEQUAL);
 	glCullFace(GL_BACK);
 	glFrontFace(GL_CCW);
@@ -1266,7 +1451,8 @@ void GLRenderer::renderShadowPass()
 	casters.clear();
 	for (const PendingMesh& pending : m_pendingMeshes) {
 		if (pending.transient || pending.lines || !pending.mesh || pending.material.unlit ||
-			pending.material.blend != BlendMode::None || !pending.material.depthWrite) {
+			!pending.material.castShadows || pending.material.blend != BlendMode::None ||
+			!pending.material.depthWrite) {
 			continue;
 		}
 		GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
@@ -1540,6 +1726,186 @@ void GLRenderer::renderShadowPass()
 	glClearColor(m_camera.clearColor.r, m_camera.clearColor.g, m_camera.clearColor.b, m_camera.clearColor.a);
 	m_shadowsActive = true;
 }
+
+void GLRenderer::renderStencilShadows()
+{
+	if (!m_stencilShader || !m_stencilShader->volumeProgram || !m_stencilShader->modulateProgram ||
+		m_stencilBits <= 0) {
+		return;
+	}
+
+	Vec3 direction = m_light.direction.normalized();
+	if (direction.length() < 0.001f) {
+		direction = Vec3(0.0f, -1.0f, 0.0f);
+	}
+	// OGRE extrudes shadow volumes to infinity for directional lights. A
+	// single far point well beyond the far plane gives the same result and
+	// avoids duplicated far vertices and dark caps.
+	const float extrusion = std::max(10000.0f, m_camera.farPlane * 4.0f);
+	const Vec3 farPoint = m_camera.position - direction * extrusion;
+
+	std::vector<Vec3>& volume = m_stencilVolumeVertices;
+	volume.clear();
+	constexpr std::size_t maxVolumeVertices = 1000000;
+	std::vector<Vec3>& worldPositions = m_shadowWorldPositions;
+	std::vector<unsigned char>& facing = m_shadowFacing;
+
+	for (const PendingMesh& pending : m_pendingMeshes) {
+		if (volume.size() >= maxVolumeVertices || pending.lines || pending.transient || !pending.mesh ||
+			pending.material.unlit || !pending.material.castShadows || !pending.material.depthWrite ||
+			pending.material.blend != BlendMode::None) {
+			continue;
+		}
+		GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
+		const ShadowGeometry* geometry = glMesh ? glMesh->shadowGeometry.get() : nullptr;
+		if (!geometry || geometry->indices.empty()) {
+			continue;
+		}
+
+		worldPositions.resize(geometry->positions.size());
+		for (std::size_t i = 0; i < geometry->positions.size(); ++i) {
+			worldPositions[i] = transformPoint(pending.transform, geometry->positions[i]);
+		}
+
+		const std::size_t triangleCount = geometry->indices.size() / 3;
+		facing.assign(triangleCount, 0);
+		for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
+			const std::uint32_t i0 = geometry->indices[triangle * 3 + 0];
+			const std::uint32_t i1 = geometry->indices[triangle * 3 + 1];
+			const std::uint32_t i2 = geometry->indices[triangle * 3 + 2];
+			if (i0 >= worldPositions.size() || i1 >= worldPositions.size() || i2 >= worldPositions.size()) {
+				continue;
+			}
+			const Vec3 normal = cross(worldPositions[i1] - worldPositions[i0], worldPositions[i2] - worldPositions[i0]);
+			facing[triangle] = dot(normal, direction) > 0.0f ? 1 : 0;
+		}
+
+		for (const ShadowGeometry::Edge& edge : geometry->edges) {
+			if (volume.size() + 3 > maxVolumeVertices || edge.face[0] >= static_cast<int>(triangleCount)) {
+				break;
+			}
+			const bool front = facing[edge.face[0]] != 0;
+			const bool silhouette = edge.face[1] < 0 ? front : front != (facing[edge.face[1]] != 0);
+			if (!silhouette || edge.vertex[0] >= worldPositions.size() || edge.vertex[1] >= worldPositions.size()) {
+				continue;
+			}
+			const Vec3& a = worldPositions[edge.vertex[0]];
+			const Vec3& b = worldPositions[edge.vertex[1]];
+			// Keep the side wall wound outwards, as OGRE's generateShadowVolume
+			// does: swap the edge when its first triangle faces away from the light.
+			if (front) {
+				volume.push_back(b);
+				volume.push_back(a);
+			}
+			else {
+				volume.push_back(a);
+				volume.push_back(b);
+			}
+			volume.push_back(farPoint);
+		}
+
+		// Z-fail needs the light-facing cap so volumes stay closed when the
+		// light (or the near clip plane) cuts through the caster.
+		for (std::size_t triangle = 0; triangle < triangleCount && volume.size() + 3 <= maxVolumeVertices;
+			 ++triangle) {
+			if (!facing[triangle]) {
+				continue;
+			}
+			const std::uint32_t i0 = geometry->indices[triangle * 3 + 0];
+			const std::uint32_t i1 = geometry->indices[triangle * 3 + 1];
+			const std::uint32_t i2 = geometry->indices[triangle * 3 + 2];
+			if (i0 >= worldPositions.size() || i1 >= worldPositions.size() || i2 >= worldPositions.size()) {
+				continue;
+			}
+			volume.push_back(worldPositions[i0]);
+			volume.push_back(worldPositions[i1]);
+			volume.push_back(worldPositions[i2]);
+		}
+	}
+
+	if (volume.empty()) {
+		return;
+	}
+
+	// Depth-fail counting: back faces increment and front faces decrement the
+	// stencil wherever the volume is behind already-rendered geometry.
+	glEnable(GL_STENCIL_TEST);
+	glStencilFunc(GL_ALWAYS, 0, 0xFF);
+	glStencilMask(0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+	setDepthTest(true);
+	setDepthWrite(false);
+	applyBlendMode(BlendMode::None);
+	setPolygonOffset(1.0f, 1.0f);
+	glDepthFunc(GL_LESS);
+
+	useProgramCached(m_stencilShader->volumeProgram);
+	glUniformMatrix4fv(m_stencilShader->volumeViewProjection, 1, GL_FALSE, m_viewProjection.m);
+	setArrayBuffer(m_stencilShader->volumeBuffer);
+	glBufferData(
+		GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(volume.size() * sizeof(Vec3)), volume.data(), GL_DYNAMIC_DRAW
+	);
+	setupAttribs(AttribLayout::Position, m_stencilShader->volumeBuffer);
+	setElementBuffer(0);
+
+	const bool twoSided = loadStencilFunctions();
+	if (twoSided) {
+		setCullEnabled(false);
+		stencilOpSeparate(GL_FRONT, GL_KEEP, GL_DECR_WRAP, GL_KEEP);
+		stencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
+		glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(volume.size()));
+		m_statistics.drawCalls++;
+	}
+	else {
+		// Same result as the two-sided op on drivers without glStencilOpSeparate:
+		// draw back faces, then front faces with opposite depth-fail ops.
+		setCullEnabled(true);
+		glCullFace(GL_FRONT);
+		glStencilOp(GL_KEEP, GL_INCR_WRAP, GL_KEEP);
+		glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(volume.size()));
+		glCullFace(GL_BACK);
+		glStencilOp(GL_KEEP, GL_DECR_WRAP, GL_KEEP);
+		glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(volume.size()));
+		m_statistics.drawCalls += 2;
+	}
+	m_statistics.triangles += static_cast<std::uint64_t>(volume.size() / 3) * (twoSided ? 1 : 2);
+	m_statistics.stateChanges++;
+
+	// OGRE's modulative stencil pass: darken exactly the shadowed pixels,
+	// without depth testing, after the opaque scene and before transparents.
+	glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
+	glStencilMask(0);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	setDepthTest(false);
+	setDepthWrite(false);
+	setCullEnabled(false);
+	setPolygonOffset(0.0f, 0.0f);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_DST_COLOR, GL_ZERO);
+
+	useProgramCached(m_stencilShader->modulateProgram);
+	glUniform4f(m_stencilShader->shadowColor, 0.5f, 0.5f, 0.5f, 1.0f);
+	setArrayBuffer(m_stencilShader->quadBuffer);
+	setupAttribs(AttribLayout::Position, m_stencilShader->quadBuffer);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	m_statistics.drawCalls++;
+
+	glDisable(GL_BLEND);
+	glDisable(GL_STENCIL_TEST);
+	glStencilMask(0xFF);
+	glStencilFunc(GL_ALWAYS, 0, 0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+	glDepthFunc(GL_LEQUAL);
+	glCullFace(GL_BACK);
+	// The blend state was changed behind the renderer's state cache.
+	invalidateStateCache();
+	setDepthTest(true);
+	setDepthWrite(true);
+	setCullEnabled(true);
+}
+
 void GLRenderer::endFrame()
 {
 	if (!m_initialised) {
@@ -1550,7 +1916,17 @@ void GLRenderer::endFrame()
 	m_context.makeCurrent();
 
 	m_shadowsActive = false;
-	if (m_light.shadowsEnabled && m_shadowMap.framebuffer && !m_pendingMeshes.empty()) {
+	const bool wantShadows = m_light.shadowsEnabled && m_light.shadowTechnique != ShadowTechnique::None;
+	const bool wantStencil = wantShadows && m_light.shadowTechnique == ShadowTechnique::Stencil;
+	const bool stencilShadows = wantStencil && m_stencilBits > 0 && m_stencilShader &&
+		m_stencilShader->volumeProgram && m_stencilShader->modulateProgram;
+	if (wantStencil && !stencilShadows && !m_stencilWarningShown) {
+		StandardOut::singleton()->print(
+			MESSAGE_WARNING, "OpenGL renderer: stencil shadows unavailable, using shadow maps"
+		);
+		m_stencilWarningShown = true;
+	}
+	if (!stencilShadows && wantShadows && m_shadowMap.framebuffer && !m_pendingMeshes.empty()) {
 		renderShadowPass();
 	}
 	// Frame-constant uniforms (view/projection, light, cascade atlas) are
@@ -1610,6 +1986,9 @@ void GLRenderer::endFrame()
 
 	for (auto it = m_pendingMeshes.begin(); it != m_pendingMeshes.end(); ++it) {
 		if (it == opaqueFirst) {
+			if (stencilShadows) {
+				renderStencilShadows();
+			}
 			drawSky();
 		}
 		const PendingMesh& pending = *it;
@@ -2000,7 +2379,8 @@ void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
 	if (m_attribStateValid && m_attribLayout == layout && m_attribBuffer == vertexBuffer) {
 		return;
 	}
-	const GLsizei stride = static_cast<GLsizei>(sizeof(Vertex));
+	const GLsizei stride =
+		layout == AttribLayout::Position ? static_cast<GLsizei>(sizeof(Vec3)) : static_cast<GLsizei>(sizeof(Vertex));
 	auto attrib = [stride](int index, GLint size, GLenum type, GLboolean normalized, std::size_t offset) {
 		glEnableVertexAttribArray(index);
 		glVertexAttribPointer(index, size, type, normalized, stride, reinterpret_cast<void*>(offset));
@@ -2015,6 +2395,12 @@ void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
 	case AttribLayout::Shadow:
 	case AttribLayout::Sky:
 		attrib(0, 3, GL_FLOAT, GL_FALSE, offsetof(Vertex, x));
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+		glDisableVertexAttribArray(3);
+		break;
+	case AttribLayout::Position:
+		attrib(0, 3, GL_FLOAT, GL_FALSE, 0);
 		glDisableVertexAttribArray(1);
 		glDisableVertexAttribArray(2);
 		glDisableVertexAttribArray(3);

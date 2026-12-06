@@ -15,6 +15,7 @@
 #include <GLG3D/VARArea.h>
 #include <OgreMaterial.h>
 #include <OgreMesh.h>
+#include <rbxgraphics/GraphicsTypes.h>
 
 namespace G3D {
 class RenderDevice;
@@ -60,6 +61,7 @@ private:
 	float cameraDistance;
 
 	bool glShadowsEnabled = true;
+	RBX::Graphics::ShadowTechnique glShadowTechnique = RBX::Graphics::ShadowTechnique::ShadowMap;
 	int glShadowMapSize = 2048;
 	float glShadowBias = 0.0005f;
 	float glShadowDistance = 200.0f;
@@ -91,7 +93,8 @@ public:
 	void updateLights(Ogre::VisualEngine* engine, bool useAllLightsInUnshadowedPass);
 	void setThrottle(float t, float m, bool s, float c);
 	void setShadowSettings(bool enabled, int mapSize, float bias, float distance, bool frustumFit,
-		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount);
+		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount,
+		RBX::Graphics::ShadowTechnique technique = RBX::Graphics::ShadowTechnique::ShadowMap);
 	void setSunAngularSize(float degrees) { glSunAngularSize = degrees; }
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
 	void presetLighting(

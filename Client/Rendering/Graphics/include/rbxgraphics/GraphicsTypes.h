@@ -244,6 +244,13 @@ struct Camera
 	Mat4 viewProjection() const { return projection * view; }
 };
 
+enum class ShadowTechnique
+{
+	None,
+	ShadowMap,
+	Stencil,
+};
+
 struct Light
 {
 	Vec3 direction = Vec3(-0.3f, -0.8f, -0.4f); // direction toward the light
@@ -263,6 +270,7 @@ struct Light
 	// ShadowsEnabled comes from the Lighting instance; the tuning below is client
 	// RenderSettings, carried through the renderer.
 	bool shadowsEnabled = true;
+	ShadowTechnique shadowTechnique = ShadowTechnique::ShadowMap;
 	int shadowMapSize = 2048;      // square depth texture resolution
 	float shadowBias = 0.0005f;    // depth bias in normalized light-space depth
 	float shadowDistance = 200.0f; // maximum distance from the camera covered by the shadow map
@@ -340,6 +348,7 @@ struct Material
 	Color4 color = Color4::white();
 	bool unlit = false;
 	bool useVertexColor = false;
+	bool castShadows = true;
 	BlendMode blend = BlendMode::None;
 	bool depthWrite = true;
 	bool depthTest = true;

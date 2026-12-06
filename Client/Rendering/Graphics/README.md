@@ -37,6 +37,16 @@ generation code in `RenderLibNew`:
 - `RBX::AdornGL` renders the 2D GUI (including the bitmap font) and basic 3D
   adornments.
 
+## Shadows
+
+`RenderSettings.ShadowTechnique` switches between `Shadow Map` (cascaded depth
+maps, the default) and `Stencil`. The stencil path follows OGRE's modulative
+stencil shadows: each mesh keeps a CPU-side edge list, the silhouette is found
+against the light direction each frame, and the extruded volumes are drawn in
+one batch into the stencil buffer with depth-fail counting. A fullscreen pass
+then multiplies shadowed pixels by the shadow colour. Stencil shadows fall back
+to shadow maps when the framebuffer has no stencil buffer.
+
 ## Next steps
 
 1. Frustum culling and transparent-chunk sorting in `RenderScene::renderGL`.
