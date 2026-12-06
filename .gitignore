@@ -3,6 +3,7 @@
 /.idea
 /build*
 *.swp
+*.txt
 
 *.obj
 *.exp
