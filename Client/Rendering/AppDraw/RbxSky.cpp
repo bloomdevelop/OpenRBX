@@ -29,7 +29,10 @@ namespace Ogre {
 
 void RbxSky::updateMoon(VisualEngine* engine, const G3D::LightingParameters& parameters)
 {
-	if (parameters.moonPosition.y > -0.3f) {
+	const float sunY = parameters.physicallyCorrect ? parameters.trueSunPosition.y : parameters.sunPosition.y;
+	// Stars only once the sun is below the horizon (civil twilight); the
+	// moon test alone left them drawn in full daylight for some phases.
+	if (parameters.moonPosition.y > -0.3f && sunY < -0.06f) {
 		m_starsVisible = true;
 
 		MeshPtr mesh = MeshManager::getSingleton().getByName("starsMesh");

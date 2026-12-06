@@ -6,6 +6,7 @@
 #include "util/Signals.h"
 
 #include <G3D/ReferenceCount.h>
+#include <G3D/Vector3.h>
 #include <map>
 #include <memory>
 
@@ -38,6 +39,9 @@ private:
 	Signals::ScopedConnection lightingChangedConnection;
 	Signals::ScopedConnection workspaceDescendentAddedConnection;
 	bool lightingValid;
+	// Sun direction the procedural sky cube was last baked for.
+	G3D::Vector3 m_lastProceduralSunDir;
+	bool m_hasProceduralSunDir = false;
 
 public:
 	std::unique_ptr<Render::SceneManager> sceneManager;

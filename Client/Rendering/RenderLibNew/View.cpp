@@ -33,6 +33,7 @@
 #include <OgreResourceGroupManager.h>
 #include <OgreStringConverter.h>
 #include <OgreTextureManager.h>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -52,6 +53,66 @@ char skyBoxMaterialScript[] =
 	"separateUV\n\t\t\t\ttex_address_mode clamp\n\t\t\t}\n\t\t}\n\t}\n}\n";
 
 const char* imageFormatSuffixes[] = {"JPG", "BMP", "TGA", "PCX", "ICO", "PNG", "PPM", "PPM"};
+
+// Direction toward the sun in world space, with a sane fallback.
+G3D::Vector3 currentSunDir(Lighting* lighting)
+{
+	G3D::Vector3 sun = lighting ? lighting->getSunPosition() : G3D::Vector3(0.0f, 1.0f, 0.0f);
+	if (sun.magnitude() < 1e-6f || !std::isfinite(sun.x) || !std::isfinite(sun.y) || !std::isfinite(sun.z)) {
+		return G3D::Vector3(0.0f, 1.0f, 0.0f);
+	}
+	return sun.direction();
+}
+
+// True when the angle between two sun directions exceeds acos(cosThreshold).
+bool sunMovedEnough(const G3D::Vector3& a, const G3D::Vector3& b, float cosThreshold)
+{
+	const float la = a.magnitude();
+	const float lb = b.magnitude();
+	if (la < 1e-6f || lb < 1e-6f) {
+		return true;
+	}
+	const float cosine = (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb);
+	return cosine < cosThreshold;
+}
+
+constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree, Ogre cubemap rebake
+constexpr float kCosSkySunMove = 0.99966f;  // ~1.5 degrees, GL sky/reflection cube
+constexpr int kSkyCubeFaceSize = 128;
+
+// ProceduralSky::renderFaces() follows Ogre's face convention. OpenGL's
+// cubemap axes mirror the four side faces and invert the +Y face, so flip
+// those faces in place before uploading the baked sky to GL.
+static void flipRgbFace(G3D::uint8* face, int size, bool flipX, bool flipY)
+{
+	const size_t rowBytes = static_cast<size_t>(size) * 3;
+
+	if (flipX) {
+		for (int y = 0; y < size; ++y) {
+			G3D::uint8* row = face + static_cast<size_t>(y) * rowBytes;
+			for (int x = 0; x < size / 2; ++x) {
+				G3D::uint8* left = row + static_cast<size_t>(x) * 3;
+				G3D::uint8* right = row + static_cast<size_t>(size - 1 - x) * 3;
+				for (int c = 0; c < 3; ++c) {
+					const G3D::uint8 tmp = left[c];
+					left[c] = right[c];
+					right[c] = tmp;
+				}
+			}
+		}
+	}
+
+	if (flipY) {
+		std::vector<G3D::uint8> row(rowBytes);
+		for (int y = 0; y < size / 2; ++y) {
+			G3D::uint8* top = face + static_cast<size_t>(y) * rowBytes;
+			G3D::uint8* bottom = face + static_cast<size_t>(size - 1 - y) * rowBytes;
+			std::memcpy(row.data(), top, rowBytes);
+			std::memcpy(top, bottom, rowBytes);
+			std::memcpy(bottom, row.data(), rowBytes);
+		}
+	}
+}
 
 void View::invalidateLighting(bool updateSkybox)
 {
@@ -276,7 +337,7 @@ void View::loadSkyBox(void* rd)
 	}
 }
 
-void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky)
+void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir)
 {
 	Ogre::VisualEngine* engine = static_cast<Ogre::VisualEngine*>(rd);
 	const int size = RBX::ProceduralSky::DEFAULT_FACE_SIZE;
@@ -295,7 +356,7 @@ void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky)
 	std::vector<G3D::uint8> pixels(
 		static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size)) * RBX::ProceduralSky::FACE_COUNT
 	);
-	proceduralSky->renderFaces(pixels.data(), size);
+	proceduralSky->renderFaces(pixels.data(), size, sunDir);
 
 	try {
 		for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; face++) {
@@ -369,7 +430,7 @@ void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky)
 		);
 
 		if (!sceneManager->m_sky.isNull()) {
-			sceneManager->m_sky->setSunAngularSize(proceduralSky->sunSize * 750.0f);
+			sceneManager->m_sky->setSunAngularSize(proceduralSky->sunAngularDiameterDegrees());
 		}
 	}
 	catch (Ogre::Exception& e) {
@@ -396,8 +457,12 @@ void View::updateLighting(void* rd)
 			);
 		}
 		else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
-			if (!m_skyBoxValid) {
-				loadProceduralSkyBox(rd, proceduralSky);
+			const G3D::Vector3 sunDir = currentSunDir(lighting);
+			if (!m_skyBoxValid || !m_hasProceduralSunDir ||
+				sunMovedEnough(m_lastProceduralSunDir, sunDir, kCosBakeSunMove)) {
+				loadProceduralSkyBox(rd, proceduralSky, sunDir);
+				m_lastProceduralSunDir = sunDir;
+				m_hasProceduralSunDir = true;
 				m_skyBoxValid = true;
 			}
 		}
@@ -434,6 +499,8 @@ void View::setRenderer(RBX::Graphics::Renderer* value)
 	lightingValid = false;
 	m_skyBoxValid = false;
 	m_skyBoxGL.reset();
+	m_hasProceduralSunDir = false;
+	m_hasSkySunDir = false;
 }
 
 void View::loadSkyBoxGL()
@@ -520,16 +587,25 @@ void View::loadSkyBoxGL()
 	renderLibScene->setSunAngularSize(21.0f);
 }
 
-void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky)
+void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir)
 {
 	if (!renderer || !proceduralSky) {
 		return;
 	}
 
-	const int size = RBX::ProceduralSky::DEFAULT_FACE_SIZE;
+	// The displayed sky and the reflection map share one baked cube. The sky
+	// shader only samples it, so the atmosphere integral never runs per
+	// screen pixel; refresh the cube when the sun has moved enough.
+	const int size = kSkyCubeFaceSize;
 	const size_t faceBytes = static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size));
 	std::vector<G3D::uint8> pixels(faceBytes * RBX::ProceduralSky::FACE_COUNT);
-	proceduralSky->renderFaces(pixels.data(), size);
+	proceduralSky->renderFaces(pixels.data(), size, sunDir);
+	for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; ++face) {
+		flipRgbFace(
+			pixels.data() + faceBytes * face, size, face <= RBX::ProceduralSky::FACE_RIGHT,
+			face == RBX::ProceduralSky::FACE_UP
+		);
+	}
 
 	RBX::Graphics::TextureDesc faces[RBX::ProceduralSky::FACE_COUNT];
 	for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; ++face) {
@@ -543,13 +619,16 @@ void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky)
 
 	m_skyBoxGL = renderer->createTextureCube(faces);
 	renderer->setSkyBox(m_skyBoxGL);
+
 	const std::string skyFolder = RBX::Sky::assetFolder();
 	renderer->setCelestialTextures(
 		renderer->loadTexture(skyFolder + "sun.jpg", false, false),
 		renderer->loadTexture(skyFolder + "moon.jpg", false, false),
 		renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false)
 	);
-	renderLibScene->setSunAngularSize(proceduralSky->sunSize * 750.0f);
+	renderLibScene->setSunAngularSize(proceduralSky->sunAngularDiameterDegrees());
+	m_lastSkySunDir = sunDir;
+	m_hasSkySunDir = true;
 }
 
 void View::updateLightingGL()
@@ -570,10 +649,13 @@ void View::updateLightingGL()
 		m_skyBoxValid = true;
 	}
 	else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
-		if (!m_skyBoxValid) {
-			loadProceduralSkyBoxGL(proceduralSky);
-			m_skyBoxValid = true;
+		const G3D::Vector3 sunDir = currentSunDir(lighting);
+		const bool skyStale =
+			!m_hasSkySunDir || sunMovedEnough(m_lastSkySunDir, sunDir, kCosSkySunMove);
+		if (!m_skyBoxValid || skyStale) {
+			loadProceduralSkyBoxGL(proceduralSky, sunDir);
 		}
+		m_skyBoxValid = true;
 	}
 	else if (!m_skyBoxValid) {
 		try {
@@ -598,7 +680,8 @@ void View::updateLightingGL()
 		settings.getShadowBias(),
 		settings.getShadowDistance(), settings.getShadowFrustumFit(), settings.getShadowTexelSnap(),
 		settings.getShadowPcfQuality(), settings.getShadowBetterBias(), settings.getShadowSlopeBias(),
-		settings.getShadowNormalBias(), settings.getShadowCascadeCount()
+		settings.getShadowNormalBias(), settings.getShadowCascadeCount(),
+		static_cast<RBX::Graphics::ShadowTechnique>(settings.getShadowTechnique())
 	);
 	lightingValid = true;
 }

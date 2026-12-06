@@ -5,6 +5,7 @@
 #include "renderlibnew/RenderScene.h"
 #include "util/Signals.h"
 
+#include <G3D/Vector3.h>
 #include <map>
 #include <memory>
 
@@ -51,6 +52,12 @@ private:
 	bool m_skyBoxValid;
 	RBX::Graphics::Renderer* renderer = nullptr;
 	std::shared_ptr<RBX::Graphics::Texture> m_skyBoxGL;
+	// Sun directions each baked cubemap was last generated for; rebaked
+	// when the sun has moved enough (Ogre and GL have different resolutions).
+	G3D::Vector3 m_lastProceduralSunDir;
+	bool m_hasProceduralSunDir = false;
+	G3D::Vector3 m_lastSkySunDir;
+	bool m_hasSkySunDir = false;
 
 public:
 	View(std::shared_ptr<DataModel> dataModel);
@@ -72,11 +79,11 @@ private:
 	void invalidateLighting(bool updateSkybox) override;
 
 	void loadSkyBox(void* rd);
-	void loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky);
+	void loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir);
 	void updateLighting(void* rd);
 
 	void loadSkyBoxGL();
-	void loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky);
+	void loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir);
 	void updateLightingGL();
 };
 

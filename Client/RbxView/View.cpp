@@ -18,7 +18,33 @@
 
 #include <GLG3D/Sky.h>
 
+#include <cmath>
+
 namespace RBX::View {
+
+// Direction toward the sun in world space, with a sane fallback.
+static G3D::Vector3 currentSunDir(Lighting* lighting)
+{
+	G3D::Vector3 sun = lighting ? lighting->getSunPosition() : G3D::Vector3(0.0f, 1.0f, 0.0f);
+	if (sun.magnitude() < 1e-6f || !std::isfinite(sun.x) || !std::isfinite(sun.y) || !std::isfinite(sun.z)) {
+		return G3D::Vector3(0.0f, 1.0f, 0.0f);
+	}
+	return sun.direction();
+}
+
+// True when the angle between two sun directions exceeds acos(cosThreshold).
+static bool sunMovedEnough(const G3D::Vector3& a, const G3D::Vector3& b, float cosThreshold)
+{
+	const float la = a.magnitude();
+	const float lb = b.magnitude();
+	if (la < 1e-6f || lb < 1e-6f) {
+		return true;
+	}
+	const float cosine = (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb);
+	return cosine < cosThreshold;
+}
+
+constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree
 
 Instance* View::getWorkspace()
 {
@@ -30,6 +56,7 @@ void View::invalidateLighting(bool updateSkybox)
 	lightingValid = false;
 	if (updateSkybox) {
 		sky = nullptr;
+		m_hasProceduralSunDir = false;
 	}
 }
 
@@ -102,16 +129,31 @@ void View::updateLighting()
 
 		if (lighting->isSkySuppressed()) {
 			sky = nullptr;
+			m_hasProceduralSunDir = false;
+		}
+		else if (
+			RBX::ProceduralSky* proceduralSky =
+				dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())
+		) {
+			const G3D::Vector3 sunDir = currentSunDir(lighting);
+			if (sky.isNull() || !m_hasProceduralSunDir ||
+				sunMovedEnough(m_lastProceduralSunDir, sunDir, kCosBakeSunMove)) {
+				try {
+					sky = proceduralSky->getG3DSky(sunDir);
+					m_lastProceduralSunDir = sunDir;
+					m_hasProceduralSunDir = true;
+				}
+				catch (const G3D::GImage::Error& e) {
+					StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box. %s", e.reason.c_str());
+				}
+				catch (...) {
+					StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box");
+				}
+			}
 		}
 		else if (sky.isNull()) {
 			try {
-				if (RBX::ProceduralSky* proceduralSky =
-						dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
-					sky = proceduralSky->getG3DSky();
-				}
-				else {
-					sky = Sky::getG3DSky(lighting->sky.get());
-				}
+				sky = Sky::getG3DSky(lighting->sky.get());
 			}
 			catch (const G3D::GImage::Error& e) {
 				StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box. %s", e.reason.c_str());
