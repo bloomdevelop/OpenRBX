@@ -3,6 +3,10 @@
 
 #include "Dialog.h"
 
+#include <QStringList>
+
+class QListWidget;
+
 class CInsertObjectDialog : public CDialog
 {
 public:
@@ -14,6 +18,12 @@ public:
 protected:
 	bool OnInitDialog() override;
 	void OnOK() override;
+
+private:
+	void filterClasses(const QString& text);
+
+	QStringList m_classNames;
+	QListWidget* m_classList = nullptr;
 };
 
 #endif // INSERTOBJECTDIALOG_H

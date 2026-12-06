@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace RBX {
 
@@ -129,6 +131,16 @@ public:
 		}
 
 		return std::dynamic_pointer_cast<T>(iter->second->create());
+	}
+
+	static std::vector<std::string> getCreatableClassNames()
+	{
+		std::vector<std::string> names;
+		names.reserve(getCreators().size());
+		for (const auto& entry : getCreators()) {
+			names.push_back(entry.first->toString());
+		}
+		return names;
 	}
 };
 

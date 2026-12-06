@@ -251,7 +251,8 @@ static const DialogControl dialog102Controls[] = {
 
 static const DialogControl dialog107Controls[] = {
 	{"Class:", -1, "Static", 0x50020000, 7, 7, 40, 14, 0x00001000},
-	{"", 1000, "Edit", 0x50810080, 53, 7, 175, 14},
+	{"", 1000, "Edit", 0x50810080, 53, 7, 196, 14},
+	{"", 1001, "ListBox", 0x50a10151, 7, 25, 242, 140},
 	{"OK", 1, "Button", 0x50010001, 249, 7, 50, 16},
 	{"Cancel", 2, "Button", 0x50010000, 249, 26, 50, 16},
 };
@@ -350,7 +351,7 @@ static const DialogControl dialog30723Controls[] = {
 static const DialogTemplate dialogs[] = {
 	{101, 30, 73, 246, 79, 0x80c820cc, 0x00000080, "Find", 8, "MS Shell Dlg", dialog101Controls},
 	{102, 36, 44, 250, 108, 0x80c820cc, 0x00000080, "Replace", 8, "MS Shell Dlg", dialog102Controls},
-	{107, 0, 0, 306, 49, 0x80c800c0, 0, "Dialog", 8, "MS Sans Serif", dialog107Controls},
+	{107, 0, 0, 306, 175, 0x80c800c0, 0, "Dialog", 8, "MS Sans Serif", dialog107Controls},
 	{113, 0, 0, 320, 200, 0x80c800c0, 0, "Dialog", 8, "MS Sans Serif", {}},
 	{117, 0, 0, 295, 195, 0x80c800c0, 0, "", 8, "MS Sans Serif", {}},
 	{120, 0, 0, 279, 297, 0x80c800c0, 0x00000300, "Dialog", 8, "MS Sans Serif", {}},
