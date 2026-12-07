@@ -225,6 +225,30 @@
     </Item>
     <Item class="ReflectionMetadataClass">
       <Properties>
+        <string name="Name">PointLight</string>
+        <bool name="Preliminary">true</bool>
+        <string name="ExplorerOrder">0</string>
+        <string name="ExplorerImageIndex">28</string>
+      </Properties>
+    </Item>
+    <Item class="ReflectionMetadataClass">
+      <Properties>
+        <string name="Name">SpotLight</string>
+        <bool name="Preliminary">true</bool>
+        <string name="ExplorerOrder">0</string>
+        <string name="ExplorerImageIndex">28</string>
+      </Properties>
+    </Item>
+    <Item class="ReflectionMetadataClass">
+      <Properties>
+        <string name="Name">SurfaceLight</string>
+        <bool name="Preliminary">true</bool>
+        <string name="ExplorerOrder">0</string>
+        <string name="ExplorerImageIndex">28</string>
+      </Properties>
+    </Item>
+    <Item class="ReflectionMetadataClass">
+      <Properties>
         <string name="Name">Motor</string>
         <bool name="Preliminary">true</bool>
         <string name="ExplorerOrder">0</string>
