@@ -12,8 +12,11 @@
 #include "appdraw/VisualEngine.h"
 #include "renderlibnew/AggregatingSceneManager.h"
 #include "util/ContentProvider.h"
+#include "util/Math.h"
+#include "util/NormalId.h"
 #include "util/standardout.h"
 #include "v8datamodel/DataModel.h"
+#include "v8datamodel/Light.h"
 #include "v8datamodel/Decal.h"
 #include "v8datamodel/Lighting.h"
 #include "v8datamodel/PartInstance.h"
@@ -88,6 +91,117 @@ static RBX::Graphics::ShadowTechnique toGraphicsShadowTechnique(CRenderSettings:
 	default:
 		return RBX::Graphics::ShadowTechnique::ShadowMap;
 	}
+}
+
+// Face-local rectangle axes for SurfaceLight, expressed as NormalIds so the
+// existing world-normal helper can rotate them. right x up must equal the
+// face outward normal (checked per face when this table was written).
+struct SurfaceBasis
+{
+	NormalId right;
+	NormalId up;
+};
+
+SurfaceBasis surfaceBasisFor(NormalId face)
+{
+	switch (face) {
+		case NORM_X:
+			return {NORM_Z_NEG, NORM_Y};
+		case NORM_X_NEG:
+			return {NORM_Z, NORM_Y};
+		case NORM_Y:
+			return {NORM_X, NORM_Z_NEG};
+		case NORM_Y_NEG:
+			return {NORM_X, NORM_Z};
+		case NORM_Z:
+			return {NORM_X, NORM_Y};
+		case NORM_Z_NEG:
+		default:
+			return {NORM_X_NEG, NORM_Y};
+	}
+}
+
+RBX::Graphics::Vec3 toVec(const G3D::Vector3& value)
+{
+	return RBX::Graphics::Vec3(value.x, value.y, value.z);
+}
+
+// Collects every enabled Light parented to a part into renderer-local lights
+// for this frame. Parents move every frame, so this runs per render rather
+// than being cached with the (static) sun lighting.
+void collectLocalLights(DataModel* dataModel, RenderNew::RenderScene* scene)
+{
+	std::vector<RBX::Graphics::LocalLight> lights;
+	if (!dataModel || !dataModel->getWorkspace()) {
+		scene->setLocalLights(std::move(lights));
+		return;
+	}
+
+	dataModel->getWorkspace()->visitDescendents([&](const std::shared_ptr<Instance>& descendent) {
+		Light* light = dynamic_cast<Light*>(descendent.get());
+		if (!light || !light->getEnabled()) {
+			return;
+		}
+		PartInstance* part = dynamic_cast<PartInstance*>(light->getParent());
+		if (!part || !part->getPrimitive()) {
+			return;
+		}
+
+		const G3D::CoordinateFrame& frame = part->getCoordinateFrame();
+		const G3D::Vector3& size = part->getPartSizeXml();
+
+		RBX::Graphics::LocalLight local;
+		const G3D::Color3& color = light->getColor();
+		local.color = RBX::Graphics::Color4(color.r, color.g, color.b, 1.0f);
+		local.brightness = light->getBrightness();
+		local.castShadows = light->getShadows();
+		local.position = toVec(frame.translation);
+		local.up = toVec(RBX::Math::getWorldNormal(NORM_Y, frame));
+
+		if (PointLight* point = dynamic_cast<PointLight*>(light)) {
+			local.type = RBX::Graphics::LocalLightType::Point;
+			local.range = point->sanitizedRange();
+		}
+		else if (SpotLight* spot = dynamic_cast<SpotLight*>(light)) {
+			local.type = RBX::Graphics::LocalLightType::Spot;
+			local.direction = toVec(RBX::Math::getWorldNormal(NORM_Z_NEG, frame));
+			local.range = spot->sanitizedRange();
+			local.angleDegrees = spot->sanitizedAngle();
+		}
+		else if (SurfaceLight* surface = dynamic_cast<SurfaceLight*>(light)) {
+			local.type = RBX::Graphics::LocalLightType::Surface;
+			const NormalId face = surface->getFace() == NORM_UNDEFINED ? NORM_Z_NEG : surface->getFace();
+			const SurfaceBasis basis = surfaceBasisFor(face);
+			local.direction = toVec(RBX::Math::getWorldNormal(face, frame));
+			local.right = toVec(RBX::Math::getWorldNormal(basis.right, frame));
+			local.up = toVec(RBX::Math::getWorldNormal(basis.up, frame));
+			local.halfWidth = std::max(0.0f, basis.right == NORM_X || basis.right == NORM_X_NEG ? size.x * 0.5f
+																								  : basis.right == NORM_Y ||
+																				  basis.right == NORM_Y_NEG
+																					  ? size.y * 0.5f
+																					  : size.z * 0.5f);
+			local.halfHeight = std::max(0.0f, basis.up == NORM_X || basis.up == NORM_X_NEG ? size.x * 0.5f
+																							: basis.up == NORM_Y ||
+																				basis.up == NORM_Y_NEG
+																					? size.y * 0.5f
+																					: size.z * 0.5f);
+			// Centre of the emitting face, nudged slightly outward so the
+			// parent part itself does not shadow its own surface light.
+			const G3D::Vector3 normal = normalIdToVector3(face);
+			const G3D::Vector3 faceCenterLocal(normal.x * size.x * 0.5f, normal.y * size.y * 0.5f, normal.z * size.z * 0.5f);
+			local.position = toVec(frame.pointToWorldSpace(faceCenterLocal) +
+								   RBX::Math::getWorldNormal(face, frame) * 0.05f);
+			local.range = surface->sanitizedRange();
+			local.angleDegrees = surface->sanitizedAngle();
+		}
+		else {
+			return; // abstract base: no concrete emission model
+		}
+
+		lights.push_back(local);
+	});
+
+	scene->setLocalLights(std::move(lights));
 }
 
 constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree, Ogre cubemap rebake
@@ -702,6 +816,8 @@ void View::updateLightingGL()
 
 void View::render(void* rd)
 {
+	collectLocalLights(dataModel.get(), renderLibScene.get());
+
 	if (renderer) {
 		updateLightingGL();
 		renderLibScene->renderGL(renderer, dataModel->getWorkspace()->getGCamera());

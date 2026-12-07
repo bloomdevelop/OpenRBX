@@ -14,6 +14,8 @@
 #include <GLG3D/VAR.h>
 #include <GLG3D/VARArea.h>
 #include <OgreMaterial.h>
+#include <utility>
+#include <vector>
 #include <OgreMesh.h>
 #include <rbxgraphics/GraphicsTypes.h>
 
@@ -73,6 +75,10 @@ private:
 	float glShadowNormalBias = 0.05f;
 	int glShadowCascadeCount = 4;
 	float glSunAngularSize = 21.0f;
+	// Part-local lights for the next frame, collected by the view from
+	// PointLight/SpotLight/SurfaceLight instances. Collected per frame
+	// because parent parts move continuously.
+	std::vector<RBX::Graphics::LocalLight> localLights;
 	G3D::Array<G3D::ReferenceCountedPointer<Chunk>> chunkArray;
 	G3D::Array<unsigned int> shadowIndexArray;
 
@@ -96,6 +102,7 @@ public:
 		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount,
 		RBX::Graphics::ShadowTechnique technique = RBX::Graphics::ShadowTechnique::ShadowMap);
 	void setSunAngularSize(float degrees) { glSunAngularSize = degrees; }
+	void setLocalLights(std::vector<RBX::Graphics::LocalLight> lights) { localLights = std::move(lights); }
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
 	void presetLighting(
 		G3D::ReferenceCountedPointer<G3D::Sky> sky,

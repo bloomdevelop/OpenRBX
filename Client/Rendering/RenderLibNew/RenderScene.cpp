@@ -58,6 +58,19 @@ void extractFrustumPlanes(const RBX::Graphics::Mat4& viewProjection, FrustumPlan
 	planes[5] = FrustumPlane{w - z, m[15] - m[14]};
 }
 
+// A translucent part filters sunlight: no light passes through an opaque one,
+// while a tinted one transmits its colour scaled by its transparency. The
+// alpha marks the caster as tinted so the renderer can keep ordinary opaque
+// silhouettes on the depth-only path.
+RBX::Graphics::Color4 shadowColorFor(const G3D::Color3& color, float transparency)
+{
+	const float t = G3D::clamp(transparency, 0.0f, 1.0f);
+	return RBX::Graphics::Color4(
+		G3D::clamp(color.r, 0.0f, 1.0f) * t, G3D::clamp(color.g, 0.0f, 1.0f) * t,
+		G3D::clamp(color.b, 0.0f, 1.0f) * t, t
+	);
+}
+
 bool aabbIntersectsFrustum(const RBX::Graphics::AABox& box, const FrustumPlane planes[6])
 {
 	for (int i = 0; i < 6; ++i) {
@@ -150,6 +163,57 @@ void RenderScene::updateLights(Ogre::VisualEngine* engine, bool useAllLightsInUn
 			break;
 		}
 		sceneManager->destroyLight(sceneManager->getLight(name));
+	}
+
+	// Part-local lights (PointLight/SpotLight/SurfaceLight) collected by the
+	// view each frame. SurfaceLight is approximated as a spot at its face
+	// centre: OGRE has no rectangular area light. The legacy path only has
+	// stencil shadows, so castShadows follows the same stencil gate as the
+	// sun; a light with Shadows=false never casts here either.
+	{
+		const std::size_t localCount =
+			std::min(localLights.size(), static_cast<std::size_t>(RBX::Graphics::kMaxLocalLights));
+		for (std::size_t li = 0; li < localCount; ++li) {
+			const RBX::Graphics::LocalLight& source = localLights[li];
+			const std::string name = "rbxlocallight" + StringConverter<int>::convertToString(static_cast<int>(li));
+			Ogre::Light* local;
+			if (sceneManager->hasLight(name)) {
+				local = sceneManager->getLight(name);
+			}
+			else {
+				local = sceneManager->createLight(name);
+			}
+			if (!local) {
+				continue;
+			}
+			const bool spot = source.type != RBX::Graphics::LocalLightType::Point;
+			local->setType(spot ? Ogre::Light::LT_SPOTLIGHT : Ogre::Light::LT_POINT);
+			local->setCastShadows(source.castShadows && effectSettings.stencilShadows());
+			local->setPosition(source.position.x, source.position.y, source.position.z);
+			if (spot) {
+				local->setDirection(source.direction.x, source.direction.y, source.direction.z);
+				const float outer = std::max(
+					G3D::clamp(source.angleDegrees, 0.0f, 180.0f) * 0.0174532925f, 0.01f
+				);
+				local->setSpotlightRange(Ogre::Radian(outer * 0.8f), Ogre::Radian(outer), 1.0f);
+			}
+			const float range = std::max(source.range, 0.0f);
+			local->setAttenuation(
+				range, 1.0f, 0.0f, range > 0.0f ? 3.0f / (range * range) : 0.0f
+			);
+			const float r = source.color.r * source.brightness;
+			const float g = source.color.g * source.brightness;
+			const float b = source.color.b * source.brightness;
+			local->setDiffuseColour(r, g, b);
+			local->setSpecularColour(r, g, b);
+		}
+		for (std::size_t li = localCount;; ++li) {
+			const std::string name = "rbxlocallight" + StringConverter<int>::convertToString(static_cast<int>(li));
+			if (!sceneManager->hasLight(name)) {
+				break;
+			}
+			sceneManager->destroyLight(sceneManager->getLight(name));
+		}
 	}
 
 	if (lighting->shadowedLightArray.size() == 1) {
@@ -373,6 +437,7 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 	light.shadowSlopeBias = glShadowSlopeBias;
 	light.shadowNormalBias = glShadowNormalBias;
 	light.shadowCascadeCount = glShadowCascadeCount;
+	light.localLights = localLights;
 
 	// Celestial bodies, mirroring RbxSky::updateSun/updateMoon.
 	const G3D::LightingParameters& skyParametersRef = desiredSkyParameters;
@@ -438,10 +503,15 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		);
 
 		if (!aabbIntersectsFrustum(worldBounds, frustumPlanes)) {
-			// Off-screen casters still cast shadows into the view.
-			if (chunk->castsShadows() && materialLevel->transparent() <= 0.0f) {
+			// Off-screen casters still cast shadows into the view, including
+			// translucent ones whose tinted shadow can reach the viewport.
+			const float transparency = materialLevel->transparent();
+			if (chunk->castsShadows() && transparency < 1.0f) {
 				RBX::Graphics::Material shadowMaterial;
-				shadowMaterial.castShadows = chunk->castsShadows();
+				shadowMaterial.castShadows = true;
+				if (transparency > 0.0f) {
+					shadowMaterial.shadowColor = shadowColorFor(chunk->shadowTint(), transparency);
+				}
 				renderer->drawMesh(glMesh, shadowMaterial, transform, true);
 			}
 			continue;
@@ -452,10 +522,15 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 			graphicsMaterial.texture = materialLevel->mBaseTexture->resolveGL(renderer);
 		}
 		const G3D::Color3& color = materialLevel->color();
-		float transparency = materialLevel->transparent();
+		const float transparency = materialLevel->transparent();
 		graphicsMaterial.color = RBX::Graphics::Color4(color.r, color.g, color.b, 1.0f - transparency);
 		graphicsMaterial.unlit = false;
-		graphicsMaterial.castShadows = chunk->castsShadows();
+		// Fully invisible parts neither draw nor cast; translucent ones carry
+		// their colour into the shadow pass so it can tint transmitted light.
+		graphicsMaterial.castShadows = chunk->castsShadows() && transparency < 1.0f;
+		if (transparency > 0.0f) {
+			graphicsMaterial.shadowColor = shadowColorFor(chunk->shadowTint(), transparency);
+		}
 		graphicsMaterial.depthWrite = transparency <= 0.0f;
 		graphicsMaterial.depthTest = true;
 		graphicsMaterial.polygonOffset = chunk->polygonOffset * 10.0f;
