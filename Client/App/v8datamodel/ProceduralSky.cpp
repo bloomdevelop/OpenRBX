@@ -500,6 +500,22 @@ G3D::uint8 colorByte(float value)
 	return static_cast<G3D::uint8>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
 }
 
+// Bring HDR sky radiance into the display-referred space used by the
+// Lighting service's color properties.
+G3D::Color3 tonemapColor(const G3D::Color3& hdr, float exposure)
+{
+	return G3D::Color3(
+		linearToSrgb(acesFit(hdr.r * exposure)),
+		linearToSrgb(acesFit(hdr.g * exposure)),
+		linearToSrgb(acesFit(hdr.b * exposure))
+	);
+}
+
+G3D::Color3 transmittanceColor(const std::array<float, 3>& linear)
+{
+	return G3D::Color3(linearToSrgb(linear[0]), linearToSrgb(linear[1]), linearToSrgb(linear[2]));
+}
+
 Vec3f defaultSunDir()
 {
 	return normalized({0.383f, 0.643f, 0.663f}, {0.0f, 1.0f, 0.0f});
@@ -594,6 +610,44 @@ G3D::Color3 ProceduralSky::sampleDirection(const G3D::Vector3& direction) const
 {
 	const G3D::Vector3 sun = G3D::Vector3(0.383f, 0.643f, 0.663f).direction();
 	return sampleDirection(direction, sun);
+}
+
+ProceduralSky::LightingContribution ProceduralSky::lightingForSun(const G3D::Vector3& sunDirection) const
+{
+	const Vec3f sun = sanitizeSunDir(sunDirection);
+	const G3D::Vector3 sunVector(sun.x, sun.y, sun.z);
+	const float turbidityValue = sanitizedTurbidity();
+	const float exposureValue = sanitizedExposure();
+
+	// Average the visible hemisphere without baking a cubemap: zenith and
+	// equal weight toward/away from the sun capture both the blue sky and
+	// the forward-scattered horizon glow.
+	G3D::Vector3 sunHorizontal(sun.x, 0.0f, sun.z);
+	if (sun.x * sun.x + sun.z * sun.z < 1e-6f) {
+		sunHorizontal = G3D::Vector3::unitX();
+	}
+	else {
+		sunHorizontal = sunHorizontal.direction();
+	}
+
+	const G3D::Color3 zenith = sampleDirection(G3D::Vector3::unitY(), sunVector);
+	const G3D::Color3 towardSun = sampleDirection(sunHorizontal, sunVector);
+	const G3D::Color3 awayFromSun = sampleDirection(-sunHorizontal, sunVector);
+	const G3D::Color3 groundBounce = sampleDirection(-G3D::Vector3::unitY(), sunVector);
+	const G3D::Color3 hemisphere = zenith * 0.5f + towardSun * 0.25f + awayFromSun * 0.25f;
+
+	LightingContribution contribution;
+	contribution.ambientTop = tonemapColor(hemisphere, exposureValue);
+	contribution.ambientBottom = tonemapColor(groundBounce * 0.85f + hemisphere * 0.15f, exposureValue);
+
+	const SunTable& table = cachedSunTable(turbidityValue);
+	contribution.lightColor = transmittanceColor(sunTransmittance(table, 0.0f, sun.y));
+	return contribution;
+}
+
+ProceduralSky::LightingContribution ProceduralSky::lightingForSun() const
+{
+	return lightingForSun(G3D::Vector3(0.383f, 0.643f, 0.663f).direction());
 }
 
 G3D::Vector3 ProceduralSky::directionForFacePixel(Face face, float u, float v)

@@ -29,7 +29,9 @@ extern char sProceduralSky[];
  * Every render path bakes this model into a cubemap with renderFaces() /
  * getG3DSky() and refreshes it when the sun has moved far enough. The sky
  * shader itself is a single textureCube lookup, so the expensive integral
- * never runs per screen pixel.
+ * never runs per screen pixel. lightingForSun() reuses the same model to
+ * derive the ambient and direct-light colors that the Lighting service can
+ * apply to the rest of the scene.
  *
  * Property semantics changed in the rework:
  * - SunSize is now the sun disc angular radius in radians (the default
@@ -112,6 +114,26 @@ public:
 
 	/** Legacy color properties expressed as multipliers (see class docs). */
 	TintScales tintScales() const;
+
+	/**
+	 * Lighting colors implied by this sky for a sun direction. Values are
+	 * display-referred: sampleDirection()'s HDR radiance is tonemapped with
+	 * Exposure so the results live in the same 0..1 space as the Lighting
+	 * service's color properties. LightColor is the direct sunlight
+	 * transmittance to the ground; the two ambient colors are hemisphere and
+	 * ground-bounce radiance respectively.
+	 */
+	struct LightingContribution
+	{
+		G3D::Color3 ambientTop;
+		G3D::Color3 ambientBottom;
+		G3D::Color3 lightColor;
+	};
+
+	LightingContribution lightingForSun(const G3D::Vector3& sunDirection) const;
+
+	/** Legacy overload using a fixed default sun. Prefer the one above. */
+	LightingContribution lightingForSun() const;
 
 	/** Sun disc angular diameter in degrees, for the billboard paths. */
 	float sunAngularDiameterDegrees() const

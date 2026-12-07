@@ -30,6 +30,18 @@ private:
 
 	bool shadowsEnabled = true;
 
+	// While a ProceduralSky is active its radiance drives the ambient colors
+	// and the direct light color. The user-facing values are kept as tints so
+	// custom colors still work when the sky or time of day changes.
+	bool skyLightingEnabled = true;
+	bool skyLightingApplied = false;
+	G3D::Color3 baseAmbientTop;
+	G3D::Color3 baseAmbientBottom;
+	G3D::Color3 baseLightColor;
+	G3D::Color3 referenceAmbientTop;
+	G3D::Color3 referenceAmbientBottom;
+	G3D::Color3 referenceLightColor;
+
 public:
 	Lighting();
 
@@ -38,7 +50,16 @@ public:
 	static Reflection::SignalDesc<Lighting, void(bool)> event_LightingChanged;
 
 	bool isSkySuppressed() const { return !hasSky; }
-	void suppressSky(const bool value) { hasSky = !value; }
+	void suppressSky(const bool value)
+	{
+		hasSky = !value;
+		if (value) {
+			restoreSkyLighting();
+		}
+		else {
+			applySkyLighting();
+		}
+	}
 
 	std::shared_ptr<Sky> sky;
 
@@ -57,6 +78,9 @@ public:
 
 	bool getShadowsEnabled() const { return shadowsEnabled; }
 	void setShadowsEnabled(bool value);
+
+	bool getSkyLightingEnabled() const { return skyLightingEnabled; }
+	void setSkyLightingEnabled(bool value);
 
 	std::string getTimeStr() const;
 	void setTimeStr(const std::string& value);
@@ -89,6 +113,8 @@ protected:
 private:
 	void refreshSky();
 	void refreshSky(const Instance* ignoreChild);
+	void applySkyLighting();
+	void restoreSkyLighting();
 	void fireLightingChanged(bool skyChanged);
 };
 

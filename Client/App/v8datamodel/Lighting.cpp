@@ -15,6 +15,23 @@ char sLighting[] = "Lighting";
 
 Reflection::SignalDesc<Lighting, void(bool)> Lighting::event_LightingChanged("LightingChanged", "skyboxChanged");
 
+namespace {
+
+// Express a sky-derived color as a multiplier on the value it replaces. This
+// keeps the default lighting unchanged at the reference sun while letting
+// time of day and sky properties shift the hue and strength of the light.
+G3D::Color3 lightingTint(const G3D::Color3& derived, const G3D::Color3& reference, float minimum)
+{
+	const auto channel = [minimum](float value, float ref) {
+		return std::clamp(value / std::max(ref, 0.01f), minimum, 4.0f);
+	};
+	return G3D::Color3(
+		channel(derived.r, reference.r), channel(derived.g, reference.g), channel(derived.b, reference.b)
+	);
+}
+
+} // namespace
+
 } // namespace RBX
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, G3D::Color3> desc_AmbientTop(
@@ -43,6 +60,10 @@ static RBX::Reflection::PropDescriptor<RBX::Lighting, double> prop_ClockTime(
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_ShadowsEnabled(
 	"ShadowsEnabled", "Appearance", &RBX::Lighting::getShadowsEnabled, &RBX::Lighting::setShadowsEnabled
+);
+
+static RBX::Reflection::PropDescriptor<RBX::Lighting, bool> desc_SkyLightingEnabled(
+	"SkyLightingEnabled", "Appearance", &RBX::Lighting::getSkyLightingEnabled, &RBX::Lighting::setSkyLightingEnabled
 );
 
 static RBX::Reflection::PropDescriptor<RBX::Lighting, float> prop_GeographicLatitude(
@@ -141,6 +162,18 @@ Lighting::Lighting()
 {
 	skyParameters.lightColor = G3D::Color3(152 / 255.0f, 137 / 255.0f, 102 / 255.0f);
 	skyParameters.setTime(static_cast<int>(timeOfDay.count()));
+
+	baseAmbientTop = ambientTop;
+	baseAmbientBottom = ambientBottom;
+	baseLightColor = skyParameters.lightColor;
+
+	// The neutral sky at the default time is the reference for the tints.
+	const ProceduralSky neutralSky;
+	const ProceduralSky::LightingContribution reference = neutralSky.lightingForSun(getSunPosition());
+	referenceAmbientTop = reference.ambientTop;
+	referenceAmbientBottom = reference.ambientBottom;
+	referenceLightColor = reference.lightColor;
+
 	setName("Lighting");
 }
 
@@ -157,6 +190,7 @@ void Lighting::setLightColor(G3D::Color3 value)
 {
 	if (value != skyParameters.lightColor) {
 		skyParameters.lightColor = value;
+		baseLightColor = value;
 		raisePropertyChanged(desc_LightColor);
 		fireLightingChanged(false);
 	}
@@ -166,6 +200,7 @@ void Lighting::setAmbientBottom(G3D::Color3 value)
 {
 	if (value != ambientBottom) {
 		ambientBottom = value;
+		baseAmbientBottom = value;
 		raisePropertyChanged(desc_AmbientBottom);
 		fireLightingChanged(false);
 	}
@@ -207,6 +242,8 @@ void Lighting::refreshSky(const Instance* ignoreChild)
 	else {
 		sky.reset();
 	}
+
+	applySkyLighting();
 }
 
 void Lighting::onChildRemoving(Instance* child)
@@ -248,6 +285,7 @@ void Lighting::onChildChanged(Instance* instance, const PropertyChanged& event)
 {
 	Instance::onChildChanged(instance, event);
 	if (sky.get() == instance) {
+		applySkyLighting();
 		fireLightingChanged(true);
 	}
 }
@@ -261,6 +299,7 @@ void Lighting::setTime(std::chrono::seconds value)
 		timeOfDay = std::chrono::seconds(seconds);
 
 		skyParameters.setTime(seconds);
+		applySkyLighting();
 		raisePropertyChanged(prop_Time);
 		raisePropertyChanged(prop_ClockTime);
 		fireLightingChanged(false);
@@ -271,8 +310,80 @@ void Lighting::setAmbientTop(G3D::Color3 value)
 {
 	if (value != ambientTop) {
 		ambientTop = value;
+		baseAmbientTop = value;
 		raisePropertyChanged(desc_AmbientTop);
 		fireLightingChanged(false);
+	}
+}
+
+void Lighting::setSkyLightingEnabled(bool value)
+{
+	if (value != skyLightingEnabled) {
+		skyLightingEnabled = value;
+		if (value) {
+			applySkyLighting();
+		}
+		else {
+			restoreSkyLighting();
+		}
+		raisePropertyChanged(desc_SkyLightingEnabled);
+		fireLightingChanged(false);
+	}
+}
+
+void Lighting::applySkyLighting()
+{
+	ProceduralSky* proceduralSky = dynamic_cast<ProceduralSky*>(sky.get());
+	if (!skyLightingEnabled || isSkySuppressed() || !proceduralSky) {
+		restoreSkyLighting();
+		return;
+	}
+
+	if (!skyLightingApplied) {
+		baseAmbientTop = ambientTop;
+		baseAmbientBottom = ambientBottom;
+		baseLightColor = skyParameters.lightColor;
+		skyLightingApplied = true;
+	}
+
+	const ProceduralSky::LightingContribution contribution = proceduralSky->lightingForSun(getSunPosition());
+	const G3D::Color3 top = baseAmbientTop * lightingTint(contribution.ambientTop, referenceAmbientTop, 0.12f);
+	const G3D::Color3 bottom =
+		baseAmbientBottom * lightingTint(contribution.ambientBottom, referenceAmbientBottom, 0.12f);
+	const G3D::Color3 light = baseLightColor * lightingTint(contribution.lightColor, referenceLightColor, 0.2f);
+
+	if (top != ambientTop) {
+		ambientTop = top;
+		raisePropertyChanged(desc_AmbientTop);
+	}
+	if (bottom != ambientBottom) {
+		ambientBottom = bottom;
+		raisePropertyChanged(desc_AmbientBottom);
+	}
+	if (light != skyParameters.lightColor) {
+		skyParameters.lightColor = light;
+		raisePropertyChanged(desc_LightColor);
+	}
+}
+
+void Lighting::restoreSkyLighting()
+{
+	if (!skyLightingApplied) {
+		return;
+	}
+	skyLightingApplied = false;
+
+	if (baseAmbientTop != ambientTop) {
+		ambientTop = baseAmbientTop;
+		raisePropertyChanged(desc_AmbientTop);
+	}
+	if (baseAmbientBottom != ambientBottom) {
+		ambientBottom = baseAmbientBottom;
+		raisePropertyChanged(desc_AmbientBottom);
+	}
+	if (baseLightColor != skyParameters.lightColor) {
+		skyParameters.lightColor = baseLightColor;
+		raisePropertyChanged(desc_LightColor);
 	}
 }
 
@@ -289,6 +400,14 @@ void Lighting::setGeographicLatitude(float value)
 {
 	if (value != skyParameters.geoLatitude) {
 		skyParameters.geoLatitude = value;
+		// Recompute the sun vector for the new latitude without disturbing a
+		// manually set light color when sky-driven lighting is off.
+		const G3D::Color3 previousLightColor = skyParameters.lightColor;
+		skyParameters.setTime(static_cast<int>(timeOfDay.count()));
+		if (!skyLightingApplied) {
+			skyParameters.lightColor = previousLightColor;
+		}
+		applySkyLighting();
 		raisePropertyChanged(prop_GeographicLatitude);
 		fireLightingChanged(false);
 	}
