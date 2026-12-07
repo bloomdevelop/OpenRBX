@@ -251,6 +251,45 @@ enum class ShadowTechnique
 	Stencil,
 };
 
+/** Local lights shaded per fragment; backends cap how many they honour. */
+inline constexpr int kMaxLocalLights = 8;
+/** Shadow-mapped local lights get one of these slots (nearest to the camera). */
+inline constexpr int kMaxLocalShadowLights = 4;
+
+enum class LocalLightType
+{
+	Point,
+	Spot,
+	Surface,
+};
+
+/**
+ * A part-local light in world space. Point shines from position in every
+ * direction. Spot shines along direction inside a cone of angleDegrees (the
+ * full cone angle). Surface shines out of a rectangle centred on position
+ * with axes right/up, half extents halfWidth/halfHeight, spread limited by
+ * angleDegrees around direction.
+ *
+ * castShadows is the per-light opt-out: when false the light still
+ * illuminates, but no shadow map or shadow volume is built for it in either
+ * shadow mode. Range is the distance at which attenuation reaches zero.
+ */
+struct LocalLight
+{
+	LocalLightType type = LocalLightType::Point;
+	Vec3 position;
+	Vec3 direction = Vec3(0.0f, 0.0f, -1.0f); // spot/surface facing
+	Vec3 right = Vec3(1.0f, 0.0f, 0.0f);       // surface rectangle axes
+	Vec3 up = Vec3(0.0f, 1.0f, 0.0f);
+	float halfWidth = 0.0f;   // surface only
+	float halfHeight = 0.0f;  // surface only
+	Color4 color = Color4::white();
+	float brightness = 1.0f;
+	float range = 8.0f;
+	float angleDegrees = 70.0f; // spot/surface full cone angle
+	bool castShadows = true;
+};
+
 struct Light
 {
 	Vec3 direction = Vec3(-0.3f, -0.8f, -0.4f); // direction toward the light
@@ -281,6 +320,11 @@ struct Light
 	float shadowSlopeBias = 0.001f; // extra normalized depth at grazing angles
 	float shadowNormalBias = 0.05f; // receiver offset along its normal, in world units
 	int shadowCascadeCount = 4;     // 1 = single map, 2-4 = cascaded maps with blended splits
+
+	// Part-local lights collected for this frame (Point/Spot/Surface). They
+	// are shaded in addition to the directional sun above and honour
+	// shadowsEnabled/shadowTechnique like the sun does.
+	std::vector<LocalLight> localLights;
 };
 
 enum class TextureFormat
@@ -358,6 +402,12 @@ struct Material
 	float specular = 0.0f;
 	float shininess = 0.0f;
 	float reflect = 0.0f;
+
+	// Light transmitted through this mesh's shadow. rgb is the part colour
+	// scaled by its transparency (a tinted, partially lit shadow); a carries
+	// the transparency itself so the renderer can tell a tinted caster from
+	// an ordinary opaque silhouette (a == 0) without extra state.
+	Color4 shadowColor = Color4(0.0f, 0.0f, 0.0f, 0.0f);
 };
 
 class Texture

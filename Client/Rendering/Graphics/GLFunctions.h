@@ -39,6 +39,8 @@ namespace RBX::Graphics::GL {
 	X(PFNGLUNIFORM1IPROC, Uniform1i) \
 	X(PFNGLUNIFORM3FPROC, Uniform3f) \
 	X(PFNGLUNIFORM4FPROC, Uniform4f) \
+	X(PFNGLUNIFORM3FVPROC, Uniform3fv) \
+	X(PFNGLUNIFORM4FVPROC, Uniform4fv) \
 	X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv) \
 	X(PFNGLUSEPROGRAMPROC, UseProgram) \
 	X(PFNGLVERTEXATTRIBPOINTERPROC, VertexAttribPointer)
@@ -80,6 +82,8 @@ void* (*platformGetProcAddress())(const char*);
 #define glUniform1i RBX::Graphics::GL::Uniform1i
 #define glUniform3f RBX::Graphics::GL::Uniform3f
 #define glUniform4f RBX::Graphics::GL::Uniform4f
+#define glUniform3fv RBX::Graphics::GL::Uniform3fv
+#define glUniform4fv RBX::Graphics::GL::Uniform4fv
 #define glUniformMatrix4fv RBX::Graphics::GL::UniformMatrix4fv
 #define glUseProgram RBX::Graphics::GL::UseProgram
 #define glVertexAttribPointer RBX::Graphics::GL::VertexAttribPointer
