@@ -76,6 +76,20 @@ bool sunMovedEnough(const G3D::Vector3& a, const G3D::Vector3& b, float cosThres
 	return cosine < cosThreshold;
 }
 
+// The render-settings and rbxgraphics enums do not share ordinals: the
+// graphics enum has a leading None. Never cast between them directly, or
+// "Shadow Map" (0) turns into None and "Stencil" (1) into ShadowMap.
+static RBX::Graphics::ShadowTechnique toGraphicsShadowTechnique(CRenderSettings::ShadowTechnique technique)
+{
+	switch (technique) {
+	case CRenderSettings::c_shadowTechniqueStencil:
+		return RBX::Graphics::ShadowTechnique::Stencil;
+	case CRenderSettings::c_shadowTechniqueShadowMap:
+	default:
+		return RBX::Graphics::ShadowTechnique::ShadowMap;
+	}
+}
+
 constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree, Ogre cubemap rebake
 constexpr float kCosSkySunMove = 0.99966f;  // ~1.5 degrees, GL sky/reflection cube
 constexpr int kSkyCubeFaceSize = 128;
@@ -681,7 +695,7 @@ void View::updateLightingGL()
 		settings.getShadowDistance(), settings.getShadowFrustumFit(), settings.getShadowTexelSnap(),
 		settings.getShadowPcfQuality(), settings.getShadowBetterBias(), settings.getShadowSlopeBias(),
 		settings.getShadowNormalBias(), settings.getShadowCascadeCount(),
-		static_cast<RBX::Graphics::ShadowTechnique>(settings.getShadowTechnique())
+		toGraphicsShadowTechnique(settings.getShadowTechnique())
 	);
 	lightingValid = true;
 }
