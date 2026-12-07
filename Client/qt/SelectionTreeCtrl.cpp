@@ -355,6 +355,14 @@ void CSelectionTreeCtrl::resetTree()
 {
 	CRobloxTreeCtrl::resetTree();
 
+	// Drop work queued for the previous document; replaying it against the new
+	// DataModel would resurrect instances from the old tree.
+	{
+		std::scoped_lock lock(m_mutex);
+		m_pendingNodes.clear();
+		m_pendingSelection.clear();
+	}
+
 	if (m_dataModel) {
 		m_rootNode = new RootNode(m_dataModel, this);
 		m_rootNode->create();
@@ -382,15 +390,30 @@ void CSelectionTreeCtrl::insertPendingSelection()
 
 void CSelectionTreeCtrl::onTimer()
 {
-	CRobloxTreeCtrlNode* node = nullptr;
+	// Take a batch so one busy node can't starve updates for every other node.
+	// Nodes removed from the set here are re-queued below if they still have
+	// children left to insert.
+	std::vector<CRobloxTreeCtrlNode*> nodes;
 	{
 		std::scoped_lock lock(m_mutex);
-		if (m_pendingNodes.size() > 0) {
-			node = *m_pendingNodes.begin();
+		for (int i = 0; i < pendingSelectionPerPass && !m_pendingNodes.empty(); ++i) {
+			std::set<CRobloxTreeCtrlNode*>::iterator it = m_pendingNodes.begin();
+			nodes.push_back(*it);
+			m_pendingNodes.erase(it);
 		}
 	}
 
-	if (node) {
+	for (CRobloxTreeCtrlNode* node : nodes) {
+		// An earlier node in this batch may have deleted this one (for example
+		// when a child was reparented).  Never touch a stale node pointer.
+		{
+			std::scoped_lock lock(m_mutex);
+			std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_nodes.find(node->m_instance.get());
+			if (it == m_nodes.end() || it->second != node || node->isRemoved()) {
+				continue;
+			}
+		}
+
 		RBX::ScopedAssign<bool> updating(m_updatingFromModel, true);
 		node->repaintIfNameChanged();
 		node->syncSelection();
@@ -402,8 +425,8 @@ void CSelectionTreeCtrl::onTimer()
 		node->updateChildIndicator();
 
 		std::scoped_lock lock(m_mutex);
-		if (node->m_pendingChildren.empty()) {
-			dequeueNode(node);
+		if (!node->m_pendingChildren.empty()) {
+			m_pendingNodes.insert(node);
 		}
 	}
 
@@ -419,7 +442,7 @@ void CSelectionTreeCtrl::setDataModel(std::shared_ptr<RBX::DataModel> dataModel)
 {
 	if (m_dataModel) {
 		RBX::DataModel::Lock lock(m_dataModel);
-		RBX::stopListening<RBX::Selection, RBX::SelectionChanged>(m_dataModel->find<RBX::Selection>(), this);
+		RBX::stopListening<RBX::Selection, RBX::SelectionChanged>(m_dataModel->create<RBX::Selection>(), this);
 	}
 
 	m_dataModel = dataModel;

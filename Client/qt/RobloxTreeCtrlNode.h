@@ -30,6 +30,7 @@ public:
 	void queueChild(const std::shared_ptr<RBX::Instance>& instance);
 	bool hasVisibleChildren();
 	void updateChildIndicator();
+	bool isRemoved() const { return m_removed; }
 	void rename(const QString& name);
 	void deleteRemovedChildren();
 	CRobloxTreeCtrlNode* findOrCreateChild(const std::shared_ptr<RBX::Instance>& instance);
@@ -53,6 +54,7 @@ protected:
 	std::set<CRobloxTreeCtrlNode*> m_removedChildren;
 	bool m_nameChanged;
 	bool m_populated;
+	bool m_removed;
 	bool m_expandingForSelection;
 	CRobloxTreeCtrl* m_tree;
 	CRobloxTreeCtrlNode* m_parent;

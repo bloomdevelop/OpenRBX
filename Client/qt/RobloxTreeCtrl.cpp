@@ -188,12 +188,22 @@ CRobloxTreeCtrlNode::~CRobloxTreeCtrlNode()
 	{
 		std::scoped_lock lock(m_tree->m_mutex);
 
+		// A node for the same instance may have been created after this one was
+		// scheduled for removal.  Only clear entries that still point at us so
+		// deleting an old node can't hide its replacement.
 		if (m_parent) {
-			m_parent->m_children.erase(m_instance.get());
+			std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_parent->m_children.find(m_instance.get());
+			if (it != m_parent->m_children.end() && it->second == this) {
+				m_parent->m_children.erase(it);
+			}
+		}
+
+		std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_tree->m_nodes.find(m_instance.get());
+		if (it != m_tree->m_nodes.end() && it->second == this) {
+			m_tree->m_nodes.erase(it);
 		}
 
 		m_tree->dequeueNode(this);
-		m_tree->m_nodes.erase(m_instance.get());
 	}
 
 	RBX::DataModel::Lock lock(m_tree->dataModel());
@@ -204,7 +214,9 @@ CRobloxTreeCtrlNode::~CRobloxTreeCtrlNode()
 
 void CRobloxTreeCtrlNode::onExpanded()
 {
-	m_populated = !m_expandingForSelection;
+	// Expanding to reveal a selection must not undo an earlier population:
+	// otherwise children added afterwards would never be queued.
+	m_populated = m_populated || !m_expandingForSelection;
 }
 
 QTreeWidgetItem* CRobloxTreeCtrlNode::insertItem()
@@ -343,11 +355,20 @@ void CRobloxTreeCtrlNode::onEvent(const RBX::Instance* source, RBX::ChildRemoved
 {
 	{
 		std::scoped_lock lock(m_tree->m_mutex);
-		m_tree->m_nodes.erase(event.child.get());
+
+		std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator nodeIt = m_tree->m_nodes.find(event.child.get());
+		if (nodeIt != m_tree->m_nodes.end() && nodeIt->second->m_parent == this) {
+			m_tree->m_nodes.erase(nodeIt);
+		}
 
 		std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_children.find(event.child.get());
 		if (it != m_children.end()) {
+			// Detach the node immediately.  Leaving it in m_children would let a
+			// later findOrCreateChild() hand out a node whose item is about to be
+			// deleted, so a re-added child would never show up.
+			it->second->m_removed = true;
 			m_removedChildren.insert(it->second);
+			m_children.erase(it);
 		}
 
 		m_pendingChildren.erase(event.child);
@@ -359,8 +380,8 @@ void CRobloxTreeCtrlNode::onEvent(const RBX::Instance* source, RBX::ChildRemoved
 CRobloxTreeCtrlNode::CRobloxTreeCtrlNode(
 	CRobloxTreeCtrlNode* parent, std::shared_ptr<RBX::Instance> instance, CRobloxTreeCtrl* tree
 )
-	: m_instance(instance), m_nameChanged(false), m_populated(false), m_expandingForSelection(false), m_tree(tree),
-	  m_parent(parent), m_item(nullptr), m_explorerOrder(explorerOrder(instance.get())),
+	: m_instance(instance), m_nameChanged(false), m_populated(false), m_removed(false), m_expandingForSelection(false),
+	  m_tree(tree), m_parent(parent), m_item(nullptr), m_explorerOrder(explorerOrder(instance.get())),
 	  m_descriptor(&instance->getDescriptor())
 {
 	{
@@ -393,12 +414,16 @@ CRobloxTreeCtrlNode* CRobloxTreeCtrlNode::findOrCreateChild(const std::shared_pt
 		return nullptr;
 	}
 
-	{
-		std::scoped_lock lock(m_tree->m_mutex);
-		std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_children.find(instance.get());
-		if (it != m_children.end()) {
+	// Keep the lookup and the insertion under one lock.  Releasing the lock in
+	// between let two callers (the update timer, expansion, pending selection)
+	// both create a node -- and therefore a QTreeWidgetItem -- for one instance.
+	std::scoped_lock lock(m_tree->m_mutex);
+	std::map<RBX::Instance*, CRobloxTreeCtrlNode*>::iterator it = m_children.find(instance.get());
+	if (it != m_children.end()) {
+		if (!it->second->m_removed) {
 			return it->second;
 		}
+		m_children.erase(it);
 	}
 
 	CRobloxTreeCtrlNode* node = new CRobloxTreeCtrlNode(this, instance, m_tree);
@@ -435,7 +460,20 @@ void CRobloxTreeCtrlNode::insertPendingChildren()
 			instance = *it;
 			m_pendingChildren.erase(it);
 		}
-		findOrCreateChild(instance);
+		// An instance can be reparented or destroyed while it is queued.  Never
+		// create a row for something that is no longer a child of this node.
+		bool stillChild = false;
+		{
+			RBX::DataModel::Lock lock(m_tree->dataModel());
+			std::shared_ptr<const std::vector<std::shared_ptr<RBX::Instance>>> children =
+				m_instance->getChildren().read();
+			if (children) {
+				stillChild = std::find(children->begin(), children->end(), instance) != children->end();
+			}
+		}
+		if (stillChild) {
+			findOrCreateChild(instance);
+		}
 	}
 }
 
@@ -890,6 +928,11 @@ void CRobloxTreeCtrl::notifyItemExpanding(CRobloxTreeCtrlItem* item, unsigned co
 	CRobloxTreeCtrlNode* node = item->node();
 	if (code & EXPAND_EXPAND) {
 		if (!node->isExpandingForSelection()) {
+			// A node that was empty on its first expansion never reached
+			// onExpanded(), so mark it populated here as well.  Otherwise
+			// instances added later are never queued and the tree looks stale.
+			node->deleteRemovedChildren();
+			node->m_populated = true;
 			node->queueAllChildren();
 			node->insertPendingChildren();
 		}
