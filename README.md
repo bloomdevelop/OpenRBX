@@ -72,6 +72,21 @@ cmake --build build
 
 Once the build completes, the client (`Roblox`) and the RBXGS web service (`WebService`) are in the `build` folder with the libraries they load.
 
+#### Development shell (Nix)
+
+On NixOS, or with Nix installed with flakes enabled, `flake.nix` provides a shell with the Linux build dependencies (CMake, Ninja, GCC, Perl, and the X11, OpenGL, GTK, WebKitGTK, and audio development packages):
+
+```sh
+nix develop
+```
+
+Then configure and build as usual:
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+```
+
 ## Contributing
 
 If you would like to contribute, please see the [contributing guide](CONTRIBUTING.md).

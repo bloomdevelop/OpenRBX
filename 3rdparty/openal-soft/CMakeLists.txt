@@ -404,7 +404,7 @@ else()
     if(ALSOFT_WERROR)
         list(APPEND C_FLAGS -Werror)
     else()
-        list(APPEND C_FLAGS -Werror=undef -Werror=format-security
+        list(APPEND C_FLAGS -Wundef -Werror=format-security
             $<$<COMPILE_LANGUAGE:C>:-Werror=implicit -Werror=incompatible-pointer-types
                 -Werror=int-conversion>)
         if(HAVE_WFUNCTION_EFFECTS)

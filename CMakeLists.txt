@@ -93,6 +93,16 @@ add_custom_target(runtime_files DEPENDS ${OPENRBX_RUNTIME_OUTPUTS})
 
 add_subdirectory(3rdparty)
 
+# In a Nix dev shell these paths arrive via NIX_CFLAGS_COMPILE, which makes
+# CMake treat them as implicit compiler includes and omit them from the
+# generated flags. Passing them explicitly keeps builds working both inside
+# and outside nix develop.
+if (X11_INCLUDE_DIR)
+  foreach(OPENRBX_X11_INCLUDE IN LISTS X11_INCLUDE_DIR)
+    add_compile_options("SHELL:-I${OPENRBX_X11_INCLUDE}")
+  endforeach()
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Widgets Core5Compat)
 
 file(GLOB OPENRBX_SCINTILLA_SOURCES
@@ -477,6 +487,12 @@ set(OPENRBX_ENGINE_INCLUDE_DIRS
   "${PROJECT_SOURCE_DIR}/Client/RbxGraphics/include"
   "${PROJECT_SOURCE_DIR}/Client/Network/raknet30/Source"
 )
+# Several sources include X11 headers (directly or via the bundled GL/glx.h).
+# Add the paths found by find_package(X11) so builds do not depend on the
+# compiler environment supplying them, e.g. NIX_CFLAGS_COMPILE in nix develop.
+if (X11_INCLUDE_DIR)
+  list(APPEND OPENRBX_ENGINE_INCLUDE_DIRS ${X11_INCLUDE_DIR})
+endif()
 
 set(OPENRBX_3RDPARTY_INCLUDE_DIRS
   "${OPENRBX_G3D_INCLUDE_DIR}"
