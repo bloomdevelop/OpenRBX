@@ -30,6 +30,17 @@ bool PartChunk::cullable() const
 	return true;
 }
 
+G3D::Color3 PartChunk::shadowTint()
+{
+	// The visible colour lives in the part (or, for file meshes, the vertex
+	// colour); shared mega-texture materials only know the first part that
+	// created them, so they cannot be used for tinted shadows.
+	if (specialShape && specialShape->getMeshType() == SpecialShape::FILE_MESH) {
+		return G3D::Color3(specialShape->getVertColor());
+	}
+	return partInstance ? partInstance->getColor().color3() : G3D::Color3::white();
+}
+
 float primaryComponent(const G3D::Vector3& v)
 {
 	float nx = fabs(v.x);
@@ -91,6 +102,7 @@ G3D::ReferenceCountedPointer<RenderNew::Material> Part::getMaterial()
 				G3D::Vector3 color = specialShape->getVertColor();
 
 				material = new RenderNew::Material();
+				material->setShadowTint(G3D::Color3(color));
 				material->appendLevel(
 					new RenderNew::TextureProxy(*view->textureManager, textureFile, false),
 					G3D::Color3(color),

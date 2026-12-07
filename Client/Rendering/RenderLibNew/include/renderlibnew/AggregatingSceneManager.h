@@ -5,6 +5,7 @@
 #include "renderlibnew/Material.h"
 #include "renderlibnew/RenderScene.h"
 
+#include <G3D/Color3uint8.h>
 #include <G3D/ReferenceCount.h>
 #include <map>
 #include <set>
@@ -21,10 +22,14 @@ public:
 		bool cullable;
 		float polygonOffset;
 		G3D::ReferenceCountedPointer<Material> material;
+		// Mega-texture materials are shared across colours; without the tint
+		// in the key, differently coloured translucent parts would aggregate
+		// into one mesh and lose their individual shadow colours.
+		G3D::Color3uint8 shadowTint;
 
 		BucketKey(const G3D::ReferenceCountedPointer<Chunk>& chunk)
 			: castsShadows(chunk->castsShadows()), cullable(chunk->cullable()), polygonOffset(chunk->polygonOffset),
-			  material(chunk->getMaterial())
+			  material(chunk->getMaterial()), shadowTint(chunk->shadowTint())
 		{
 		}
 

@@ -49,6 +49,7 @@ public:
 
 	bool castsShadows() const override;
 	bool cullable() const override;
+	G3D::Color3 shadowTint() override;
 
 protected:
 	std::shared_ptr<PartInstance> partInstance;

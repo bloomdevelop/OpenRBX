@@ -80,6 +80,10 @@ public:
 
 private:
 	G3D::Array<Level> levels;
+	// Fallback tint for chunks that do not provide their own. Part colour is
+	// baked into the surface/mega texture, so Level::color is white; chunks
+	// with shared materials must override Chunk::shadowTint() per part.
+	G3D::Color3 mShadowTint = G3D::Color3::white();
 
 public:
 	Material();
@@ -104,6 +108,9 @@ public:
 		return level->isEmptyLevel() ? nullptr : level;
 	}
 	bool veryTransparent() const;
+
+	const G3D::Color3& shadowTint() const { return mShadowTint; }
+	void setShadowTint(const G3D::Color3& tint) { mShadowTint = tint; }
 };
 
 } // namespace RBX::RenderNew

@@ -170,6 +170,8 @@ G3D::ReferenceCountedPointer<RenderNew::Material> MaterialFactory::getMegaMateri
 
 	if (result.isNull()) {
 		result = new RenderNew::Material();
+		// No shadow tint here: this material is shared by every colour in the
+		// mega texture. Per-part tints come from Chunk::shadowTint() instead.
 		if (attributes.transparency == 1.0f) {
 			result->appendEmptyLevel();
 		}
@@ -202,6 +204,7 @@ G3D::ReferenceCountedPointer<RenderNew::Material> MaterialFactory::getMaterial(A
 		G3D::ReferenceCountedPointer<RenderNew::TextureProxy> texture = getSurfacesTexture(color3);
 
 		result = new RenderNew::Material();
+		result->setShadowTint(color3);
 		if (attributes.transparency == 1.0f) {
 			result->appendEmptyLevel();
 		}

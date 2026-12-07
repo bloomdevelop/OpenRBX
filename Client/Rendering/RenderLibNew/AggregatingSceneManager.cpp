@@ -62,6 +62,15 @@ bool AggregatingSceneManager::BucketKey::operator<(const BucketKey& that) const
 	if (material > that.material) {
 		return false;
 	}
+	if (shadowTint.r != that.shadowTint.r) {
+		return shadowTint.r < that.shadowTint.r;
+	}
+	if (shadowTint.g != that.shadowTint.g) {
+		return shadowTint.g < that.shadowTint.g;
+	}
+	if (shadowTint.b != that.shadowTint.b) {
+		return shadowTint.b < that.shadowTint.b;
+	}
 
 	if (castsShadows < that.castsShadows) {
 		return true;

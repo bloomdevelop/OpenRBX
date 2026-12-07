@@ -44,6 +44,10 @@ public:
 	}
 	virtual bool castsShadows() const = 0;
 	virtual bool cullable() const = 0;
+	// Colour this chunk transmits into its shadow. This is per-chunk state,
+	// not material state: mega-texture materials are shared between parts of
+	// different colours, so the tint cannot live on the material alone.
+	virtual G3D::Color3 shadowTint();
 	virtual G3D::ReferenceCountedPointer<Material> getMaterial() = 0;
 	virtual G3D::ReferenceCountedPointer<Mesh> getMesh() = 0;
 	virtual const G3D::CoordinateFrame& cframe() = 0;
@@ -62,6 +66,7 @@ private:
 	G3D::ReferenceCountedPointer<Material> material;
 	G3D::ReferenceCountedPointer<Mesh> mesh;
 	G3D::CoordinateFrame _cframe;
+	G3D::Color3 _shadowTint = G3D::Color3::white();
 	bool _castsShadows;
 	bool _cullable;
 
@@ -74,6 +79,8 @@ public:
 	bool castsShadows() const override { return _castsShadows; }
 
 	bool cullable() const override { return _cullable; }
+
+	G3D::Color3 shadowTint() override { return _shadowTint; }
 
 	const G3D::CoordinateFrame& cframe() override { return _cframe; }
 

@@ -13,6 +13,12 @@ const float Chunk::TEXTURE_OFFSET = -0.1f;
 bool AggregateChunk::randomColors;
 const G3D::CoordinateFrame AggregateChunk::identity;
 
+G3D::Color3 Chunk::shadowTint()
+{
+	G3D::ReferenceCountedPointer<Material> material = getMaterial();
+	return material.notNull() ? material->shadowTint() : G3D::Color3::white();
+}
+
 void Chunk::releaseEntity()
 {
 	if (m_subEntity) {
@@ -47,6 +53,7 @@ Chunk::~Chunk()
 AggregateChunk::AggregateChunk(const G3D::ReferenceCountedPointer<Chunk>& firstChunk)
 	: Chunk(firstChunk->polygonOffset), _castsShadows(firstChunk->castsShadows()), _cullable(firstChunk->cullable())
 {
+	_shadowTint = firstChunk->shadowTint();
 	if (!randomColors) {
 		material = firstChunk->getMaterial();
 	}
