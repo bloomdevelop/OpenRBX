@@ -40,12 +40,14 @@ generation code in `RenderLibNew`:
 ## Shadows
 
 `RenderSettings.ShadowTechnique` switches between `Shadow Map` (cascaded depth
-maps, the default) and `Stencil`. The stencil path follows OGRE's modulative
-stencil shadows: each mesh keeps a CPU-side edge list, the silhouette is found
-against the light direction each frame, and the extruded volumes are drawn in
-one batch into the stencil buffer with depth-fail counting. A fullscreen pass
-then multiplies shadowed pixels by the shadow colour. Stencil shadows fall back
-to shadow maps when the framebuffer has no stencil buffer.
+maps, the default) and `Stencil (experimental)`. The stencil path is marked
+experimental on the new renderer: it still has bugs that do not occur in shadow
+map mode, so prefer `Shadow Map` unless you are testing it. It follows OGRE's
+modulative stencil shadows: each mesh keeps a CPU-side edge list, the silhouette
+is found against the light direction each frame, and the extruded volumes are
+drawn in one batch into the stencil buffer with depth-fail counting. A
+fullscreen pass then multiplies shadowed pixels by the shadow colour. Stencil
+shadows fall back to shadow maps when the framebuffer has no stencil buffer.
 
 Translucent parts cast **coloured shadows**. The tint is per-chunk
 (`Chunk::shadowTint()`), not per-material: mega-texture materials are shared

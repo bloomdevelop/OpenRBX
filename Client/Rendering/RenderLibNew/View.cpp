@@ -81,7 +81,7 @@ bool sunMovedEnough(const G3D::Vector3& a, const G3D::Vector3& b, float cosThres
 
 // The render-settings and rbxgraphics enums do not share ordinals: the
 // graphics enum has a leading None. Never cast between them directly, or
-// "Shadow Map" (0) turns into None and "Stencil" (1) into ShadowMap.
+// "Shadow Map" (0) turns into None and "Stencil (experimental)" (1) into ShadowMap.
 static RBX::Graphics::ShadowTechnique toGraphicsShadowTechnique(CRenderSettings::ShadowTechnique technique)
 {
 	switch (technique) {

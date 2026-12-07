@@ -229,7 +229,9 @@ RBX::Reflection::EnumDesc<CRenderSettings::ShadowTechnique>::EnumDesc()
 	: EnumDescriptor("ShadowTechnique", typeid(CRenderSettings::ShadowTechnique))
 {
 	addPair(CRenderSettings::c_shadowTechniqueShadowMap, "Shadow Map");
-	addPair(CRenderSettings::c_shadowTechniqueStencil, "Stencil");
+	addPair(CRenderSettings::c_shadowTechniqueStencil, "Stencil (experimental)");
+	// Keep settings saved before the experimental marker still loading.
+	addLegacyName("Stencil", CRenderSettings::c_shadowTechniqueStencil);
 }
 
 CRenderSettings::CRenderSettings()
