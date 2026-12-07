@@ -47,6 +47,69 @@ one batch into the stencil buffer with depth-fail counting. A fullscreen pass
 then multiplies shadowed pixels by the shadow colour. Stencil shadows fall back
 to shadow maps when the framebuffer has no stencil buffer.
 
+Translucent parts cast **coloured shadows**. The tint is per-chunk
+(`Chunk::shadowTint()`), not per-material: mega-texture materials are shared
+between differently coloured parts, so a material-level tint would reuse the
+first part's colour for every brick. `RenderScene::renderGL` turns each part's
+colour and transparency into a `Graphics::Material::shadowColor`: the rgb
+channels are the light transmitted by the part (colour × transparency), and a
+nonzero alpha marks it as a tinted caster. Shadow maps use the colour-buffer
+method (Filion & McNaughton 2008, as surveyed by McGuire & Enderton 2011):
+transmittance is stored in an RGBA attachment beside the depth atlas, so
+receivers tint direct sunlight instead of just darkening it; overlapping
+casters multiply their tints. A nearest-translucent-depth atlas gates the tint
+so panes behind a receiver do not leak colour onto it. Stencil mode handles
+constant-tint casters in separate volume/modulate passes per tint group (the
+per-caster separation of Hasselgren & Åkenine-Möller 2007 / Kim et al. 2008),
+keeping the original grey for opaque casters. Fully invisible parts cast
+nothing. References: McGuire & Enderton, "Colored Stochastic Shadow Maps",
+I3D 2011; Dachsbacher & Stamminger, "Translucent Shadow Maps", EGSR 2003;
+Sintorn et al., "An Efficient Alias-free Shadow Algorithm ... using
+per-triangle Shadow Volumes", 2011.
+
+## Local lights
+
+Part-local `PointLight`, `SpotLight` and `SurfaceLight` instances are
+collected per frame by `ViewNew` into `Graphics::Light::localLights`
+(backend-neutral `LocalLight` values) from their parent part's CFrame and
+size. Every light takes `Color`/`Brightness`/`Enabled` from the base `Light`
+class plus a per-light **`Shadows`** option (default on): `Shadows = false`
+keeps the illumination but makes the light cast no shadow in either mode,
+which is the cheap option for most decorative lights. `Range` (studs, 0 =
+off) attenuates smoothly to zero; `Angle` on spot/surface lights is the full
+cone angle in degrees. A `SpotLight` shines out of its part's Front face; a
+`SurfaceLight` shines out of its chosen `Face`, shaded from the closest point
+on that face's rectangle inside a cone around the face normal. At most
+`kMaxLocalLights` (8) local lights are shaded.
+
+Both shadow techniques support them:
+
+- **Shadow maps**: the four shadow-casting lights nearest the camera get a
+  slot (`kMaxLocalShadowLights`). Spot/surface lights render one perspective
+  depth map (half the sun's resolution, clamped to 1024) from the light
+  position; point lights render a cube map per face (`perspectiveSize / 2`
+  per face) storing distance/range in the red channel, since GLSL 1.20 has
+  no cube depth-compare sampler. Translucent casters tint local light the
+  same way they tint the sun (colour attachment multiplied per caster, tint
+  gated by a nearest-translucent-depth attachment). Shadow-casting lights
+  beyond the four slots are shaded unshadowed.
+- **Stencil**: shadow-casting lights are deferred out of the main pass
+  (their shader shadow mode is -1). After the opaque pass the sun's stencil
+  pass runs as before, then each local light builds radial shadow volumes
+  from its position (silhouettes tested per triangle against the light
+  point, extruded to 1.5x range with a closing far cap of back-facing
+  triangles) and redraws the opaque scene additively with only that light
+  enabled (`u_localLightOnlyIndex`), gated to stencil == 0 (lit) pixels. A
+  light with no casters in range is drawn unshadowed everywhere. Stencil
+  volumes treat translucent casters as opaque blockers - there is no
+  per-pixel transmittance in a volume. When no stencil buffer is available
+  the renderer falls back to shadow maps for the sun and the local lights
+  alike.
+
+The legacy OGRE path approximates the same lights with OGRE point/spot
+lights (surface lights as spots at their face centre) under its stencil
+technique, respecting the same per-light `Shadows` option.
+
 ## Next steps
 
 1. Frustum culling and transparent-chunk sorting in `RenderScene::renderGL`.

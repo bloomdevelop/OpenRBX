@@ -88,10 +88,44 @@ private:
 	struct SpriteShader;
 	struct StencilShader;
 
+	// One shadow-casting local light's maps. Perspective slots (spot /
+	// surface) mirror the sun atlas layout at a single cascade; point slots
+	// use cube maps whose red channel stores distance / range (there is no
+	// portable cube depth-compare sampler in GLSL 1.20).
+	struct LocalShadowMap
+	{
+		// Perspective slot.
+		unsigned int framebuffer = 0;
+		unsigned int texture = 0;
+		unsigned int colorTexture = 0;
+		unsigned int tintDepthTexture = 0;
+		unsigned int tintDepthFramebuffer = 0;
+		// Point (cube) slot.
+		unsigned int cubeDepthTexture = 0;
+		unsigned int cubeColorTexture = 0;
+		unsigned int cubeTintDepthTexture = 0;
+		unsigned int cubeDepthFramebuffer = 0;
+		unsigned int cubeColorFramebuffer = 0;
+		unsigned int cubeTintDepthFramebuffer = 0;
+		unsigned int cubeDepthRenderbuffer = 0;
+		unsigned int cubeColorRenderbuffer = 0;
+		unsigned int cubeTintDepthRenderbuffer = 0;
+		int size = 0;
+		bool cube = false;
+	};
+
 	struct ShadowMap
 	{
 		unsigned int framebuffer = 0;
 		unsigned int texture = 0;
+		// RGBA transmittance of the nearest translucent caster per texel;
+		// white where no tinted caster covers the texel.
+		unsigned int colorTexture = 0;
+		// Nearest translucent caster depth per texel. Receivers ignore the
+		// colour tint when this is behind them, so panes behind a surface do
+		// not leak colour onto it.
+		unsigned int tintDepthTexture = 0;
+		unsigned int tintDepthFramebuffer = 0;
 		int size = 0;
 		int columns = 1;
 		int rows = 1;
@@ -126,9 +160,22 @@ private:
 	{
 		const PendingMesh* mesh = nullptr;
 		GLMesh* glMesh = nullptr;
+		// a > 0 marks a translucent caster; rgb is its light transmittance.
+		Color4 shadowColor;
+		// Precomputed once so sorting and run grouping never repack colours.
+		std::uint32_t tintKey = 0;
+		bool colored() const { return shadowColor.a > 0.0f; }
 		float minX = 0.0f, maxX = 0.0f;
 		float minY = 0.0f, maxY = 0.0f;
 		float minZ = 0.0f, maxZ = 0.0f;
+	};
+
+	// Stencil casters sorted once by tintKey (0 = opaque grey group), so each
+	// tint group builds its volume from one contiguous range.
+	struct StencilCaster
+	{
+		const PendingMesh* mesh = nullptr;
+		std::uint32_t tintKey = 0;
 	};
 
 	void createShaders();
@@ -139,8 +186,21 @@ private:
 	void drawCelestials();
 	void ensureCelestialMeshes();
 	void renderShadowPass();
+	void renderLocalShadowPass();
+	bool createLocalShadowMap(int slot, bool cube, int size);
+	void destroyLocalShadowMap(int slot);
 	void renderStencilShadows();
+	// Builds the extruded volume for casters [begin,end); directional lights
+	// extrude along -direction (toward-light vector), point lights radially
+	// away from lightPosition out to range (finite, with a closing far cap).
+	void buildStencilShadowVolume(
+		std::size_t begin, std::size_t end, const std::vector<StencilCaster>& casters, bool directional,
+		const Vec3& direction, const Vec3& lightPosition, float range, float extrusion
+	);
+	void countStencilVolume(const std::vector<Vec3>& volume, bool twoSided);
+	void renderStencilLocalLights();
 	void uploadFrameUniforms();
+	void uploadLocalLightUniforms(int onlyIndex);
 	void createSceneFramebuffer();
 	void destroySceneFramebuffer();
 
@@ -196,6 +256,7 @@ private:
 	MeshRef m_billboardMesh;
 	MeshRef m_starsMesh;
 	TextureRef m_whiteTextureRef;
+	TextureRef m_whiteCubeTextureRef;
 
 	std::vector<std::shared_ptr<GLMesh>> m_meshes;
 	std::vector<std::shared_ptr<GLTexture>> m_textures;
@@ -210,6 +271,16 @@ private:
 	ShadowMap m_shadowMap;
 	bool m_shadowsActive = false;
 
+	// Local (point/spot/surface) shadow slots for the current frame. Slot
+	// types: 0 none, 1 perspective, 2 cube. Slots beyond the cap stay
+	// unshadowed in the mesh shader (mode 0).
+	std::array<LocalShadowMap, kMaxLocalShadowLights> m_localShadowMaps;
+	std::array<Mat4, kMaxLocalShadowLights> m_localShadowViewProjections;
+	std::array<int, kMaxLocalLights> m_localLightShadowSlots = {-1, -1, -1, -1, -1, -1, -1, -1};
+	std::array<int, kMaxLocalShadowLights> m_localShadowSlotTypes = {0, 0, 0, 0};
+	bool m_localShadowsRendered = false;
+	bool m_localStencilDeferred = false;
+
 	std::vector<PendingSprite> m_pendingSprites;
 	std::vector<PendingMesh> m_pendingMeshes;
 	bool m_inFrame = false;
@@ -220,6 +291,9 @@ private:
 	std::vector<Vec3> m_shadowWorldPositions;
 	std::vector<unsigned char> m_shadowFacing;
 	std::vector<Vec3> m_stencilVolumeVertices;
+	std::vector<StencilCaster> m_stencilCasters;
+	std::vector<Color4> m_stencilShadowGroups;
+	std::vector<std::uint32_t> m_stencilShadowGroupKeys;
 	std::vector<Vertex> m_spriteVertices;
 	std::vector<std::uint32_t> m_spriteIndices;
 
@@ -239,14 +313,20 @@ private:
 	unsigned int m_sceneColorTexture = 0;
 	unsigned int m_sceneDepthTexture = 0;
 	unsigned int m_sceneDepthStencilBuffer = 0;
+	// Whether the current render target (scaled FBO or default framebuffer)
+	// actually has a stencil buffer. Stencil shadows must not run otherwise:
+	// with no stencil attachment the counting pass silently does nothing.
+	bool m_sceneHasStencil = false;
 	int m_renderWidth = 0;
 	int m_renderHeight = 0;
 	int m_shadowFilterApplied = -1;
 
 	// Cached GL state (see invalidateStateCache).
 	unsigned int m_currentProgram = 0;
-	std::array<unsigned int, 3> m_boundTextureIds = {~0u, ~0u, ~0u};
-	std::array<unsigned int, 3> m_boundTextureTargets = {0, 0, 0};
+	// 32 units: base/sun/env (0-4), perspective local slots (5-16), cube
+	// local slots (17-28); see uploadFrameUniforms.
+	std::array<unsigned int, 32> m_boundTextureIds;
+	std::array<unsigned int, 32> m_boundTextureTargets = {};
 	int m_activeTextureUnit = -1;
 	unsigned int m_boundArrayBuffer = ~0u;
 	unsigned int m_boundElementBuffer = ~0u;
