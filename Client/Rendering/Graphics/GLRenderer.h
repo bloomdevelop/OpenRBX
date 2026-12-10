@@ -198,6 +198,8 @@ private:
 		const Vec3& direction, const Vec3& lightPosition, float range, float extrusion
 	);
 	void countStencilVolume(const std::vector<Vec3>& volume, bool twoSided);
+	// Adds ambient back after stencil modulation, over the opaque draws only.
+	void renderStencilAmbient(std::vector<PendingMesh>::iterator opaqueEnd);
 	void renderStencilLocalLights();
 	void uploadFrameUniforms();
 	void uploadLocalLightUniforms(int onlyIndex);
@@ -280,6 +282,8 @@ private:
 	std::array<int, kMaxLocalShadowLights> m_localShadowSlotTypes = {0, 0, 0, 0};
 	bool m_localShadowsRendered = false;
 	bool m_localStencilDeferred = false;
+	// 0 = full lighting, 1 = direct-only main pass, 2 = ambient-only pass.
+	int m_lightPassMode = 0;
 
 	std::vector<PendingSprite> m_pendingSprites;
 	std::vector<PendingMesh> m_pendingMeshes;

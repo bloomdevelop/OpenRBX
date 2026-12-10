@@ -98,6 +98,9 @@ uniform vec3 u_cameraPosition;
 //     to the stencil additive pass (skipped in the main pass).
 uniform int u_localLightCount;
 uniform int u_localLightOnlyIndex; // >=0: shade only this light (stencil pass), no sun/ambient
+// Stencil splits lighting so the modulate pass can darken only direct light:
+// 0 = full, 1 = direct only, 2 = ambient only (additive restore pass).
+uniform int u_lightPassMode;
 uniform vec4 u_localLightPosition[8];
 uniform vec4 u_localLightColor[8];
 uniform vec4 u_localLightDirection[8];
@@ -404,7 +407,21 @@ void main()
 					* (ambient + u_sunColor * sun * directLight);
 			}
 		}
-		if (u_localLightOnlyIndex >= 0) {
+		if (u_lightPassMode == 2) {
+			// Ambient-only pass: added back after stencil modulation so the
+			// shadow colour multiplies sunlight but not ambient light.
+			gl_FragColor = vec4(base.rgb * ambient, 1.0);
+		}
+		else if (u_lightPassMode == 1) {
+			// Direct-only main pass for stencil shadows. Shadow volumes
+			// modulate this result, then the ambient pass above restores the
+			// base illumination the shadow-map path keeps unmodulated.
+			gl_FragColor = vec4(
+				base.rgb * (u_sunColor * sun * directLight + localDiffuse) + specular + localSpecular + reflection,
+				base.a
+			);
+		}
+		else if (u_localLightOnlyIndex >= 0) {
 			// Stencil additive pass: emit only this light, alpha 1 so the
 			// SRC_ALPHA additive blend adds the full contribution.
 			gl_FragColor = vec4(base.rgb * localDiffuse + localSpecular, 1.0);
@@ -1034,6 +1051,7 @@ struct GLRenderer::MeshShader
 	// because sampler arrays cannot be indexed by a data-driven slot.
 	GLint localLightCount = -1;
 	GLint localLightOnlyIndex = -1;
+	GLint lightPassMode = -1;
 	GLint localLightPosition = -1;
 	GLint localLightColor = -1;
 	GLint localLightDirection = -1;
@@ -1255,6 +1273,7 @@ void GLRenderer::createShaders()
 	m_meshShader->shadowTexelSize = uniform(m_meshShader->program, "u_shadowTexelSize");
 	m_meshShader->localLightCount = uniform(m_meshShader->program, "u_localLightCount");
 	m_meshShader->localLightOnlyIndex = uniform(m_meshShader->program, "u_localLightOnlyIndex");
+	m_meshShader->lightPassMode = uniform(m_meshShader->program, "u_lightPassMode");
 	m_meshShader->localLightPosition = uniform(m_meshShader->program, "u_localLightPosition[0]");
 	m_meshShader->localLightColor = uniform(m_meshShader->program, "u_localLightColor[0]");
 	m_meshShader->localLightDirection = uniform(m_meshShader->program, "u_localLightDirection[0]");
@@ -3225,8 +3244,54 @@ void GLRenderer::renderStencilShadows()
 	setCullEnabled(true);
 }
 
+void GLRenderer::renderStencilAmbient(std::vector<PendingMesh>::iterator opaqueEnd)
+{
+	// Shadow-map shading is ambient + sun * transmittance. The stencil
+	// modulate pass multiplies the whole framebuffer, so the main pass emits
+	// direct light only and this additive pass puts ambient back untouched.
+	if (!m_meshShader || !m_meshShader->program || opaqueEnd == m_pendingMeshes.begin()) {
+		m_lightPassMode = 0;
+		return;
+	}
+	m_lightPassMode = 2;
+	glDisable(GL_STENCIL_TEST);
+	glStencilMask(0xFF);
+	glStencilFunc(GL_ALWAYS, 0, 0xFF);
+	glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	setDepthTest(true);
+	glDepthFunc(GL_LEQUAL);
+	setDepthWrite(false);
+	setPolygonOffset(0.0f, 0.0f);
+
+	for (auto it = m_pendingMeshes.begin(); it != opaqueEnd; ++it) {
+		const PendingMesh& pending = *it;
+		if (pending.shadowOnly || pending.lines || pending.transient || !pending.mesh || pending.material.unlit) {
+			continue;
+		}
+		GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
+		if (!glMesh) {
+			continue;
+		}
+		Material material = pending.material;
+		material.blend = BlendMode::Additive;
+		material.depthWrite = false;
+		drawIndexed(
+			glMesh->vertexBuffer, glMesh->indexBuffer, glMesh->indexCount, pending.transform, material,
+			pending.material.useVertexColor, false
+		);
+	}
+
+	applyBlendMode(BlendMode::None);
+	setPolygonOffset(0.0f, 0.0f);
+	setDepthWrite(true);
+	glDepthFunc(GL_LEQUAL);
+	m_lightPassMode = 0;
+}
+
 void GLRenderer::renderStencilLocalLights()
 {
+	m_lightPassMode = 0;
 	if (!m_localStencilDeferred || !m_stencilShader || !m_stencilShader->volumeProgram || !m_meshShader ||
 		!m_meshShader->program) {
 		return;
@@ -3379,6 +3444,7 @@ void GLRenderer::endFrame()
 		uploadFrameUniforms();
 	}
 
+	m_lightPassMode = stencilShadows ? 1 : 0;
 	// Adornments are submitted before the scene, so submission order is not
 	// draw order: opaque draws first (depth resolves either way), then
 	// transparent draws back-to-front so parts cannot paint over a nearer
@@ -3436,6 +3502,7 @@ void GLRenderer::endFrame()
 			postOpaquePass = true;
 			if (stencilShadows) {
 				renderStencilShadows();
+				renderStencilAmbient(opaqueFirst);
 				renderStencilLocalLights();
 			}
 			drawSky();
@@ -3491,6 +3558,7 @@ void GLRenderer::endFrame()
 	if (!postOpaquePass) {
 		if (stencilShadows) {
 			renderStencilShadows();
+			renderStencilAmbient(opaqueFirst);
 			renderStencilLocalLights();
 		}
 		drawSky();
@@ -4153,6 +4221,7 @@ void GLRenderer::drawIndexed(
 		glUniform1i(shader.useVertexColor, useVertexColor ? 1 : 0);
 		glUniform1i(shader.alphaTest, material.alphaTest ? 1 : 0);
 		glUniform1i(shader.shadowsEnabled, m_shadowsActive && !material.unlit ? 1 : 0);
+		glUniform1i(shader.lightPassMode, m_lightPassMode);
 		glUniform1f(shader.specular, material.specular);
 		glUniform1f(shader.shininess, material.shininess);
 		glUniform1f(shader.reflect, m_skyBox ? material.reflect : 0.0f);
