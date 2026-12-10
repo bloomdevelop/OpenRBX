@@ -14,3 +14,5 @@ vc[0-9][0-9].pdb
 /*.log
 
 .cache/
+.zig-cache
+zig-out

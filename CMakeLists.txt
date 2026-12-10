@@ -623,23 +623,46 @@ if (TARGET rbxgraphics)
   )
 endif()
 
-add_executable(webservice
-  WebService/ThumbnailGenerator.cpp
-  WebService/WebService.cpp
-)
-openrbx_compile_defaults(webservice)
-set_target_properties(webservice PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES OFF OUTPUT_NAME "WebService")
-target_compile_definitions(webservice PRIVATE ${OPENRBX_COMMON_DEFINITIONS})
+# The WebService is now the Zig polyform service (SOAP + JSON, job registry)
+# plus a C ABI engine library that evaluates Lua in a real OpenRBX DataModel.
+set(POLYFORM_DIR "${PROJECT_SOURCE_DIR}/WebService")
 
-target_include_directories(webservice PRIVATE
+file(STRINGS "${PROJECT_SOURCE_DIR}/WebService/Version.h" WEBSERVICE_VERSION_LINE
+  REGEX "^#define WEBSERVICE_VERSION_STRING")
+string(REGEX REPLACE ".*\"([0-9, ]+)\".*" "\\1" WEBSERVICE_VERSION_NUMBERS "${WEBSERVICE_VERSION_LINE}")
+string(REPLACE "," "." WEBSERVICE_DOT_VERSION "${WEBSERVICE_VERSION_NUMBERS}")
+string(REPLACE " " "" WEBSERVICE_DOT_VERSION "${WEBSERVICE_DOT_VERSION}")
+
+find_program(ZIG_EXECUTABLE NAMES zig)
+if (NOT ZIG_EXECUTABLE)
+  message(FATAL_ERROR "zig is required to build the WebService (WebService)")
+endif()
+
+# The engine is loaded by Zig via dlopen, so every engine object file must be
+# position-independent (local-exec TLS relocations are illegal in a .so).
+foreach(engine_lib IN LISTS OPENRBX_ENGINE_LIBRARIES)
+  if (TARGET ${engine_lib})
+    set_property(TARGET ${engine_lib} PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
+endforeach()
+
+add_library(pfws_engine SHARED
+  WebService/polyform_engine.cpp
+  WebService/ThumbnailGenerator.cpp
+)
+openrbx_compile_defaults(pfws_engine)
+set_target_properties(pfws_engine PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES OFF)
+target_compile_definitions(pfws_engine PRIVATE ${OPENRBX_COMMON_DEFINITIONS})
+
+target_include_directories(pfws_engine PRIVATE
+  "${POLYFORM_DIR}/include"
   "${PROJECT_SOURCE_DIR}/WebService"
   ${OPENRBX_ENGINE_INCLUDE_DIRS}
   ${OPENRBX_3RDPARTY_INCLUDE_DIRS}
-  "${OPENRBX_3RDPARTY}/cpp-httplib"
   "${OPENRBX_3RDPARTY}/nlohmann-json/include"
 )
 
-target_link_libraries(webservice PRIVATE
+target_link_libraries(pfws_engine PRIVATE
   ${OPENRBX_ENGINE_LIBRARIES}
   glg3d_egl
   graphics3d
@@ -650,13 +673,14 @@ target_link_libraries(webservice PRIVATE
   CURL::libcurl
 )
 if (NOT WIN32)
-  target_link_libraries(webservice PRIVATE OpenGL::GL X11::X11)
+  target_link_libraries(pfws_engine PRIVATE OpenGL::GL X11::X11)
+  target_link_libraries(pfws_engine PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+  set_target_properties(pfws_engine PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN;$ORIGIN/lib")
 endif()
-add_dependencies(webservice runtime_files)
+add_dependencies(pfws_engine runtime_files)
 
 if (WIN32)
-  target_sources(webservice PRIVATE WebService/WebService.rc)
-  target_link_libraries(webservice PRIVATE
+  target_link_libraries(pfws_engine PRIVATE
     advapi32
     dbghelp
     gdi32
@@ -668,18 +692,31 @@ if (WIN32)
     version
     ws2_32
   )
-else()
-  target_link_libraries(webservice PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
-  set_target_properties(webservice PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
 endif()
 
 if (MSVC)
-  target_link_options(webservice PRIVATE "-MAP:$<TARGET_FILE_DIR:webservice>/$<TARGET_FILE_BASE_NAME:webservice>.map" "/OPT:REF,ICF")
   foreach(lib zlib.lib G3D.lib G3D-debug.lib GLG3D.lib GLG3D-debug.lib glut32.lib)
-    target_link_options(webservice PRIVATE "/NODEFAULTLIB:${lib}")
+    target_link_options(pfws_engine PRIVATE "/NODEFAULTLIB:${lib}")
   endforeach()
-  set_property(TARGET webservice PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+  set_property(TARGET pfws_engine PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
+
+# Build the Zig executable and place it next to libpfws_engine as WebService.
+# It auto-detects that library at startup (override with --engine).
+set(POLYFORM_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/polyform-zig")
+add_custom_target(webservice ALL
+  COMMAND "${ZIG_EXECUTABLE}" build
+          --prefix "${POLYFORM_PREFIX}"
+          --cache-dir "${CMAKE_CURRENT_BINARY_DIR}/polyform-zig-cache"
+          "-Dservice-version=${WEBSERVICE_DOT_VERSION}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${POLYFORM_PREFIX}/bin/polyform_server${CMAKE_EXECUTABLE_SUFFIX}"
+          "${CMAKE_CURRENT_BINARY_DIR}/WebService${CMAKE_EXECUTABLE_SUFFIX}"
+  WORKING_DIRECTORY "${POLYFORM_DIR}"
+  COMMENT "Building the Zig polyform WebService"
+  VERBATIM
+)
+add_dependencies(webservice pfws_engine runtime_files)
 
 find_program(CLANGFORMAT_BIN NAMES clang-format)
 if (EXISTS "${CLANGFORMAT_BIN}")
@@ -816,6 +853,7 @@ add_executable(roblox WIN32
   Client/qt/NativeWindow.cpp
   Client/qt/ReportControl.cpp
   Client/qt/SettingsDialog.cpp
+  Client/qt/StartPageView.cpp
   Client/qt/SplitterPane.cpp
   Client/qt/SystemColorDialog.cpp
   Client/qt/SystemMessageBox.cpp

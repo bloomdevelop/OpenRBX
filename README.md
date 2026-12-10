@@ -30,6 +30,7 @@ The client and the RBXGS web service build for Windows and Linux. Other platform
 * [Visual Studio](https://visualstudio.microsoft.com/) 2022 or later with the Desktop development with C++ workload
 * [Strawberry Perl](https://strawberryperl.com/), used to build OpenSSL
 * [Python](https://www.python.org/) with `pip install meson mako packaging pyyaml` and [WinFlexBison](https://github.com/lexxmark/winflexbison) on the `PATH`, used to build Mesa
+* [Zig](https://ziglang.org/download/) 0.17.1, used to build the WebService
 
 #### Building (Windows)
 
@@ -49,7 +50,7 @@ Once the build completes, the client (`Roblox.exe`) and the RBXGS web service (`
 
 #### Building (Linux)
 
-Install Git, CMake, Ninja, Make, Perl, GCC 14 or later and the X11, EGL, GTK 3, WebKitGTK, PipeWire, PulseAudio and ALSA development packages. On Ubuntu 24.04:
+Install Git, CMake, Ninja, Make, Perl, GCC 14 or later, Zig 0.17.1 and the X11, EGL, GTK 3, WebKitGTK, PipeWire, PulseAudio and ALSA development packages. On Ubuntu 24.04:
 
 ```sh
 sudo apt install git cmake ninja-build make perl g++-14 libgl-dev libx11-dev libxext-dev libxrandr-dev \
@@ -70,7 +71,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ```
 
-Once the build completes, the client (`Roblox`) and the RBXGS web service (`WebService`) are in the `build` folder with the libraries they load.
+Once the build completes, the client (`Roblox`) and the RBXGS web service (`WebService`) are in the `build` folder with the libraries they load. The web service is the Zig port in [`WebService`](WebService/README.md); it loads `libpfws_engine.so` (the C++ ABI engine backed by the real Lua `DataModel`) from the same folder. Start it with `build/WebService --port 64989 --content build/content`.
 
 #### Development shell (Nix)
 
