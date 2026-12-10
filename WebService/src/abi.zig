@@ -104,6 +104,10 @@ pub extern fn pfws_engine_take_logs(engine: *OpaqueEngine, max: usize, out: *?[*
 pub extern fn pfws_free_string(s: [*:0]const u8) void;
 pub extern fn pfws_free_values(values: ?[*]Value, count: usize) void;
 pub extern fn pfws_free_logs(msgs: ?[*]LogMessage, count: usize) void;
+pub extern fn pfws_env_load_place(env: *OpaqueEnv, xml: [*:0]const u8, len: usize, out_error: *? [*:0]const u8) Status;
+pub extern fn pfws_env_step(env: *OpaqueEnv, dt: f64, out_time: *f64, out_error: *? [*:0]const u8) Status;
+pub extern fn pfws_env_snapshot(env: *OpaqueEnv, out_json: *? [*:0]u8, out_error: *? [*:0]const u8) Status;
+pub extern fn pfws_env_set_part(env: *OpaqueEnv, path: [*:0]const u8, cf12: *const [12]f64, out_error: *? [*:0]const u8) Status;
 
 /// Tiny spin lock for places that have no `std.Io` available (notably the
 /// C ABI engine implementation, which runs on unknown threads).
@@ -200,7 +204,47 @@ pub const BridgeError = error{
     UnsupportedLanguage,
     EvalFailed,
     Internal,
+    Unsupported,
     OutOfMemory,
+};
+
+/// Studio remote-play outcome (load/step/snapshot): message copied on error.
+pub const PlaceOutcome = union(enum) {
+    ok: void,
+    err: EngineFault,
+    pub fn deinit(self: *PlaceOutcome, allocator: std.mem.Allocator) void {
+        if (self.* == .err) allocator.free(self.err.message);
+        self.* = undefined;
+    }
+};
+
+/// One client-authoritative part transform for pfws_env_set_part:
+/// full name path ("Name#ordinal/...", see the C header) plus
+/// translation xyz then rotation rows m00..m22.
+pub const PartTransform = struct {
+    path: []const u8,
+    cf: [12]f64,
+};
+
+pub const StepOutcome = union(enum) {
+    ok: f64,
+    err: EngineFault,
+    pub fn deinit(self: *StepOutcome, allocator: std.mem.Allocator) void {
+        if (self.* == .err) allocator.free(self.err.message);
+        self.* = undefined;
+    }
+};
+
+pub const SnapshotOutcome = union(enum) {
+    ok: []u8,
+    err: EngineFault,
+    pub fn deinit(self: *SnapshotOutcome, allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .ok => |text| allocator.free(text),
+            .err => |*f| allocator.free(f.message),
+        }
+        self.* = undefined;
+    }
 };
 
 pub fn statusToError(s: Status) BridgeError {
@@ -224,6 +268,10 @@ pub const TakeLogsFn = *const fn (*OpaqueEngine, usize, *?[*]LogMessage, *usize)
 pub const FreeStringFn = *const fn ([*:0]const u8) callconv(.c) void;
 pub const FreeValuesFn = *const fn (?[*]Value, usize) callconv(.c) void;
 pub const FreeLogsFn = *const fn (?[*]LogMessage, usize) callconv(.c) void;
+pub const EnvLoadPlaceFn = *const fn (*OpaqueEnv, [*:0]const u8, usize, *? [*:0]const u8) callconv(.c) Status;
+pub const EnvStepFn = *const fn (*OpaqueEnv, f64, *f64, *? [*:0]const u8) callconv(.c) Status;
+pub const EnvSnapshotFn = *const fn (*OpaqueEnv, *? [*:0]u8, *? [*:0]const u8) callconv(.c) Status;
+pub const EnvSetPartFn = *const fn (*OpaqueEnv, [*:0]const u8, *const [12]f64, *? [*:0]const u8) callconv(.c) Status;
 
 pub const VTable = struct {
     abi_version: AbiVersionFn,
@@ -236,6 +284,12 @@ pub const VTable = struct {
     free_string: FreeStringFn,
     free_values: FreeValuesFn,
     free_logs: FreeLogsFn,
+    /// Optional Studio remote-play entry points; null when the loaded
+    /// engine predates them.
+    env_load_place: ?EnvLoadPlaceFn = null,
+    env_step: ?EnvStepFn = null,
+    env_snapshot: ?EnvSnapshotFn = null,
+    env_set_part: ?EnvSetPartFn = null,
 };
 
 /// Resolves the engine ABI either from symbols linked into this process
@@ -269,6 +323,10 @@ pub const Bridge = struct {
             .free_string = mock.pfws_free_string,
             .free_values = mock.pfws_free_values,
             .free_logs = mock.pfws_free_logs,
+            .env_load_place = mock.pfws_env_load_place,
+            .env_step = mock.pfws_env_step,
+            .env_snapshot = mock.pfws_env_snapshot,
+            .env_set_part = mock.pfws_env_set_part,
         };
         return initWithVTable(vt, null, "mock", user_data);
     }
@@ -293,6 +351,10 @@ pub const Bridge = struct {
             .free_string = lib.lookup(FreeStringFn, "pfws_free_string") orelse return error.MissingSymbol,
             .free_values = lib.lookup(FreeValuesFn, "pfws_free_values") orelse return error.MissingSymbol,
             .free_logs = lib.lookup(FreeLogsFn, "pfws_free_logs") orelse return error.MissingSymbol,
+            .env_load_place = lib.lookup(EnvLoadPlaceFn, "pfws_env_load_place"),
+            .env_step = lib.lookup(EnvStepFn, "pfws_env_step"),
+            .env_snapshot = lib.lookup(EnvSnapshotFn, "pfws_env_snapshot"),
+            .env_set_part = lib.lookup(EnvSetPartFn, "pfws_env_set_part"),
         };
         return initWithVTable(vt, lib, "external", user_data);
     }
@@ -405,6 +467,79 @@ pub const Environment = struct {
             owned[i] = try OwnedValue.copyFromC(allocator, cval, 0);
         }
         return EvalOutcome{ .ok = owned };
+    }
+
+    fn takeError(self: Environment, allocator: std.mem.Allocator, out_error: ?[*:0]const u8) std.mem.Allocator.Error![]u8 {
+        if (out_error) |e| {
+            const copy = try allocator.dupe(u8, std.mem.span(e));
+            self.bridge.vt.free_string(e);
+            return copy;
+        }
+        return try allocator.dupe(u8, "engine reported an error without a message");
+    }
+
+    /// Studio remote play: load a serialized place (Roblox XML) and switch
+    /// this environment to manual stepping. `xml` must be NUL-terminated
+    /// for the ABI (its length is also passed).
+    pub fn loadPlace(self: Environment, xml: [:0]const u8, allocator: std.mem.Allocator) std.mem.Allocator.Error!PlaceOutcome {
+        const fn_ptr = self.bridge.vt.env_load_place orelse
+            return .{ .err = .{ .status = .unsupported_lang, .message = try allocator.dupe(u8, "engine does not export pfws_env_load_place") } };
+        var out_error: ?[*:0]const u8 = null;
+        const st = fn_ptr(self.handle, xml.ptr, xml.len, &out_error);
+        if (st != .ok) {
+            return .{ .err = .{ .status = st, .message = try self.takeError(allocator, out_error) } };
+        }
+        if (out_error) |e| self.bridge.vt.free_string(e);
+        return .{ .ok = {} };
+    }
+
+    /// Advance physics + scripts by `dt` seconds; returns simulated time.
+    pub fn step(self: Environment, dt: f64, allocator: std.mem.Allocator) std.mem.Allocator.Error!StepOutcome {
+        const fn_ptr = self.bridge.vt.env_step orelse
+            return .{ .err = .{ .status = .unsupported_lang, .message = try allocator.dupe(u8, "engine does not export pfws_env_step") } };
+        var out_error: ?[*:0]const u8 = null;
+        var time: f64 = 0;
+        const st = fn_ptr(self.handle, dt, &time, &out_error);
+        if (st != .ok) {
+            return .{ .err = .{ .status = st, .message = try self.takeError(allocator, out_error) } };
+        }
+        if (out_error) |e| self.bridge.vt.free_string(e);
+        return .{ .ok = time };
+    }
+
+    /// JSON snapshot of every PartInstance in the loaded place (see the
+    /// C header for the format). Caller owns the returned text.
+    pub fn snapshot(self: Environment, allocator: std.mem.Allocator) std.mem.Allocator.Error!SnapshotOutcome {
+        const fn_ptr = self.bridge.vt.env_snapshot orelse
+            return .{ .err = .{ .status = .unsupported_lang, .message = try allocator.dupe(u8, "engine does not export pfws_env_snapshot") } };
+        var out_error: ?[*:0]const u8 = null;
+        var out_json: ?[*:0]u8 = null;
+        const st = fn_ptr(self.handle, &out_json, &out_error);
+        if (st != .ok) {
+            return .{ .err = .{ .status = st, .message = try self.takeError(allocator, out_error) } };
+        }
+        if (out_error) |e| self.bridge.vt.free_string(e);
+        defer if (out_json) |j| self.bridge.vt.free_string(j);
+        const text = if (out_json) |j| std.mem.span(j) else "";
+        return .{ .ok = try allocator.dupe(u8, text) };
+    }
+
+    /// Drive one part to an absolute CFrame (client-authoritative
+    /// character streaming). Not-found = stale guid, safe to ignore.
+    pub fn setPart(self: Environment, part: PartTransform, allocator: std.mem.Allocator) std.mem.Allocator.Error!PlaceOutcome {
+        const fn_ptr = self.bridge.vt.env_set_part orelse
+            return .{ .err = .{ .status = .unsupported_lang, .message = try allocator.dupe(u8, "engine does not export pfws_env_set_part") } };
+        const path_z = try allocator.alloc(u8, part.path.len + 1);
+        defer allocator.free(path_z);
+        @memcpy(path_z[0..part.path.len], part.path);
+        path_z[part.path.len] = 0;
+        var out_error: ?[*:0]const u8 = null;
+        const st = fn_ptr(self.handle, path_z[0..part.path.len :0], &part.cf, &out_error);
+        if (st != .ok) {
+            return .{ .err = .{ .status = st, .message = try self.takeError(allocator, out_error) } };
+        }
+        if (out_error) |e| self.bridge.vt.free_string(e);
+        return .{ .ok = {} };
     }
 };
 

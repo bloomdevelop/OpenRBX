@@ -12,6 +12,7 @@
 #include "Version.h"
 #include "ViewBase.h"
 #include "network/API.h"
+#include "network/Players.h"
 #include "reflection/type.h"
 #include "script/ScriptContext.h"
 #include "util/ContentProvider.h"
@@ -20,13 +21,17 @@
 #include "util/Sound.h"
 #include "util/Utilities.h"
 #include "util/standardout.h"
+#include "util/RunStateOwner.h"
 #include "v8datamodel/DataModel.h"
+#include "v8datamodel/PartInstance.h"
 #include "v8datamodel/Workspace.h"
 #include "v8datamodel/factoryregistration.h"
+#include "v8xml/SerializerV2.h"
 
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -103,6 +108,9 @@ struct Environment {
 	/// One DataModel may be shared by concurrent HTTP requests; Lua state is
 	/// not safe to re-enter from several threads at once.
 	std::mutex mutex;
+	/// Set by pfws_env_load_place: the internal RunService thread is stopped
+	/// and stepping happens only through pfws_env_step (Studio remote play).
+	bool manualStep = false;
 };
 
 std::once_flag initFlag;
@@ -358,6 +366,243 @@ extern "C" pfws_status pfws_env_eval(
 	} catch (...) {
 		setError(out_error, "unknown evaluation error");
 		return PFWS_ERR_EVAL;
+	}
+}
+
+extern "C" pfws_status pfws_env_load_place(pfws_environment* env, const char* xml, size_t len, const char** out_error) {
+	if (!env || !xml || !out_error) {
+		return PFWS_ERR_INVALID_ARG;
+	}
+	*out_error = nullptr;
+	auto* environment = reinterpret_cast<Environment*>(env);
+	try {
+		auto dataModel = environment->dataModel;
+		if (!dataModel) {
+			setError(out_error, "environment has no DataModel");
+			return PFWS_ERR_INTERNAL;
+		}
+		RBX::RunService* runService = RBX::ServiceProvider::find<RBX::RunService>(dataModel.get());
+		if (!runService) {
+			runService = dataModel->create<RBX::RunService>();
+		}
+		std::lock_guard<std::mutex> lock(environment->mutex);
+		if (!environment->manualStep) {
+			runService->endRunThread(true);
+			environment->manualStep = true;
+		}
+		RBX::DataModel::Lock dataModelLock(dataModel);
+		dataModel->clearContents();
+		std::istringstream stream(std::string(xml, len));
+		SerializerV2 loader;
+		loader.loadXML(stream, dataModel.get());
+		if (!RBX::ServiceProvider::find<RBX::ScriptContext>(dataModel.get())) {
+			dataModel->create<RBX::ScriptContext>();
+		}
+		// The character is client-authoritative in Studio remote play:
+		// anchor the server copy so streaming transforms (set_part)
+		// position it kinematically for world collisions.
+		if (RBX::ModelInstance* character = RBX::Network::Players::findLocalCharacter(dataModel.get())) {
+			character->visitDescendents([](const std::shared_ptr<RBX::Instance>& instance) {
+				if (auto* part = dynamic_cast<RBX::PartInstance*>(instance.get())) {
+					part->setAnchored(true);
+				}
+			});
+		}
+		runService->run();
+		return PFWS_OK;
+	} catch (const std::exception& error) {
+		setError(out_error, error.what());
+		return PFWS_ERR_EVAL;
+	} catch (...) {
+		setError(out_error, "unknown place load error");
+		return PFWS_ERR_EVAL;
+	}
+}
+
+extern "C" pfws_status pfws_env_step(pfws_environment* env, double dt, double* out_time, const char** out_error) {
+	if (!env || !out_time || !out_error) {
+		return PFWS_ERR_INVALID_ARG;
+	}
+	*out_error = nullptr;
+	if (!(dt >= 0.0) || dt > 1.0) {
+		setError(out_error, "dt out of range [0, 1]");
+		return PFWS_ERR_INVALID_ARG;
+	}
+	auto* environment = reinterpret_cast<Environment*>(env);
+	std::lock_guard<std::mutex> lock(environment->mutex);
+	if (!environment->manualStep || !environment->dataModel) {
+		setError(out_error, "environment has no loaded place (call pfws_env_load_place first)");
+		return PFWS_ERR_NOT_FOUND;
+	}
+	try {
+		RBX::DataModel::Lock dataModelLock(environment->dataModel);
+		environment->dataModel->step(static_cast<float>(dt));
+		*out_time = environment->dataModel->getSimTime();
+		return PFWS_OK;
+	} catch (const std::exception& error) {
+		setError(out_error, error.what());
+		return PFWS_ERR_INTERNAL;
+	} catch (...) {
+		setError(out_error, "unknown step error");
+		return PFWS_ERR_INTERNAL;
+	}
+}
+
+extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json, const char** out_error) {
+	if (!env || !out_json || !out_error) {
+		return PFWS_ERR_INVALID_ARG;
+	}
+	*out_json = nullptr;
+	*out_error = nullptr;
+	auto* environment = reinterpret_cast<Environment*>(env);
+	std::lock_guard<std::mutex> lock(environment->mutex);
+	if (!environment->dataModel) {
+		setError(out_error, "environment has no DataModel");
+		return PFWS_ERR_NOT_FOUND;
+	}
+	try {
+		RBX::DataModel::Lock dataModelLock(environment->dataModel);
+		nlohmann::json parts = nlohmann::json::array();
+		auto segmentOf = [](RBX::Instance* instance) {
+			int ordinal = 0;
+			if (instance->getParent()) {
+				for (unsigned int i = 0; i < instance->getParent()->numChildren(); ++i) {
+					RBX::Instance* sibling = instance->getParent()->getChild(i);
+					if (sibling == instance) {
+						break;
+					}
+					if (sibling->getName() == instance->getName()) {
+						ordinal++;
+					}
+				}
+			}
+			return instance->getName() + "#" + std::to_string(ordinal);
+		};
+		std::function<std::string(RBX::Instance*)> pathOf = [&](RBX::Instance* instance) {
+			std::string path;
+			for (RBX::Instance* node = instance; node && node->getParent(); node = node->getParent()) {
+				std::string segment = segmentOf(node);
+				path = path.empty() ? segment : segment + "/" + path;
+			}
+			return path;
+		};
+		RBX::Workspace* workspace = environment->dataModel->getWorkspace();
+		if (workspace) {
+			workspace->visitDescendents([&](const std::shared_ptr<RBX::Instance>& instance) {
+				auto* part = dynamic_cast<RBX::PartInstance*>(instance.get());
+				if (!part) {
+					return;
+				}
+				const G3D::CoordinateFrame& cf = part->getCoordinateFrame();
+				const G3D::Vector3& size = part->getPartSizeXml();
+				const G3D::Color3 color = part->getColor3();
+				nlohmann::json entry;
+				entry["path"] = pathOf(part);
+				entry["parentPath"] = part->getParent() ? pathOf(part->getParent()) : std::string();
+				entry["name"] = part->getName();
+				entry["class"] = part->getClassNameStr();
+				entry["cf"] = {cf.translation.x, cf.translation.y, cf.translation.z,
+					cf.rotation[0][0], cf.rotation[0][1], cf.rotation[0][2],
+					cf.rotation[1][0], cf.rotation[1][1], cf.rotation[1][2],
+					cf.rotation[2][0], cf.rotation[2][1], cf.rotation[2][2]};
+				entry["size"] = {size.x, size.y, size.z};
+				entry["anchored"] = part->getAnchored();
+				entry["color"] = {color.r, color.g, color.b};
+				parts.push_back(entry);
+			});
+		}
+		nlohmann::json doc = {{"time", environment->dataModel->getSimTime()}, {"parts", parts}};
+		*out_json = dup(doc.dump());
+		if (!*out_json) {
+			setError(out_error, "out of memory building snapshot");
+			return PFWS_ERR_INTERNAL;
+		}
+		return PFWS_OK;
+	} catch (const std::exception& error) {
+		setError(out_error, error.what());
+		return PFWS_ERR_INTERNAL;
+	} catch (...) {
+		setError(out_error, "unknown snapshot error");
+		return PFWS_ERR_INTERNAL;
+	}
+}
+
+extern "C" pfws_status pfws_env_set_part(pfws_environment* env, const char* path, const double* cf12, const char** out_error) {
+	if (!env || !path || !cf12 || !out_error) {
+		return PFWS_ERR_INVALID_ARG;
+	}
+	*out_error = nullptr;
+	auto* environment = reinterpret_cast<Environment*>(env);
+	std::lock_guard<std::mutex> lock(environment->mutex);
+	if (!environment->dataModel) {
+		setError(out_error, "environment has no loaded place");
+		return PFWS_ERR_NOT_FOUND;
+	}
+	try {
+		RBX::DataModel::Lock dataModelLock(environment->dataModel);
+		// Resolve "Name#ordinal/..." from the DataModel's children.
+		RBX::Instance* node = environment->dataModel.get();
+		std::string text(path);
+		size_t pos = 0;
+		while (pos <= text.size()) {
+			size_t slash = text.find('/', pos);
+			std::string segment = text.substr(pos, slash == std::string::npos ? std::string::npos : slash - pos);
+			size_t hash = segment.rfind('#');
+			if (hash == std::string::npos) {
+				setError(out_error, "malformed part path segment");
+				return PFWS_ERR_INVALID_ARG;
+			}
+			std::string name = segment.substr(0, hash);
+			int ordinal = 0;
+			try {
+				ordinal = std::stoi(segment.substr(hash + 1));
+			} catch (...) {
+				setError(out_error, "malformed part path ordinal");
+				return PFWS_ERR_INVALID_ARG;
+			}
+			RBX::Instance* next = nullptr;
+			int seen = 0;
+			for (unsigned int i = 0; i < node->numChildren(); ++i) {
+				RBX::Instance* child = node->getChild(i);
+				if (child->getName() == name) {
+					if (seen == ordinal) {
+						next = child;
+						break;
+					}
+					seen++;
+				}
+			}
+			if (!next) {
+				setError(out_error, "no instance at part path");
+				return PFWS_ERR_NOT_FOUND;
+			}
+			node = next;
+			if (slash == std::string::npos) {
+				break;
+			}
+			pos = slash + 1;
+		}
+		auto* part = dynamic_cast<RBX::PartInstance*>(node);
+		if (!part) {
+			setError(out_error, "part path does not resolve to a PartInstance");
+			return PFWS_ERR_NOT_FOUND;
+		}
+		G3D::CoordinateFrame frame(
+			G3D::Matrix3(
+				static_cast<float>(cf12[3]), static_cast<float>(cf12[4]), static_cast<float>(cf12[5]),
+				static_cast<float>(cf12[6]), static_cast<float>(cf12[7]), static_cast<float>(cf12[8]),
+				static_cast<float>(cf12[9]), static_cast<float>(cf12[10]), static_cast<float>(cf12[11])
+			),
+			G3D::Vector3(static_cast<float>(cf12[0]), static_cast<float>(cf12[1]), static_cast<float>(cf12[2]))
+		);
+		part->setCoordinateFrame(frame);
+		return PFWS_OK;
+	} catch (const std::exception& error) {
+		setError(out_error, error.what());
+		return PFWS_ERR_INTERNAL;
+	} catch (...) {
+		setError(out_error, "unknown set_part error");
+		return PFWS_ERR_INTERNAL;
 	}
 }
 

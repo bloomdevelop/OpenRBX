@@ -224,6 +224,56 @@ pub const JobRegistry = struct {
         return outcome;
     }
 
+    fn acquireEnv(self: *JobRegistry, id: []const u8) JobError!struct { job: *Job, env: abi.Environment } {
+        if (!value.isValidJobId(id)) return error.InvalidJobId;
+        self.acquire();
+        errdefer self.release();
+        const job = self.map.get(id) orelse return error.JobNotFound;
+        job.refs += 1;
+        self.release();
+        // Balanced by releaseEnv; errdefer above fired only on early return.
+        return .{ .job = job, .env = job.env };
+    }
+
+    fn releaseEnv(self: *JobRegistry, job: *Job) void {
+        self.acquire();
+        defer self.release();
+        self.releaseRefLocked(job);
+    }
+
+    /// Studio remote play: load a serialized place into the job env.
+    pub fn loadPlace(self: *JobRegistry, id: []const u8, xml: [:0]const u8) (JobError || std.mem.Allocator.Error)!abi.PlaceOutcome {
+        const held = try self.acquireEnv(id);
+        defer self.releaseEnv(held.job);
+        return held.env.loadPlace(xml, self.allocator);
+    }
+
+    /// Studio remote play: step physics + scripts by dt seconds.
+    /// `parts` optionally streams client-authoritative transforms
+    /// (the local character) into the engine before stepping.
+    pub fn step(self: *JobRegistry, id: []const u8, dt: f64, parts: []const abi.PartTransform) (JobError || std.mem.Allocator.Error)!abi.StepOutcome {
+        const held = try self.acquireEnv(id);
+        defer self.releaseEnv(held.job);
+        for (parts) |part| {
+            var applied = held.env.setPart(part, self.allocator) catch return error.OutOfMemory;
+            defer applied.deinit(self.allocator);
+            if (applied == .err and applied.err.status != .not_found) {
+                // Includes engines without pfws_env_set_part: character
+                // streaming is skipped, world stepping continues.
+                return .{ .err = .{ .status = applied.err.status, .message = try self.allocator.dupe(u8, applied.err.message) } };
+            }
+            // not_found = stale part guid (respawn): ignore.
+        }
+        return held.env.step(dt, self.allocator);
+    }
+
+    /// Studio remote play: JSON snapshot of the job env's parts.
+    pub fn snapshot(self: *JobRegistry, id: []const u8) (JobError || std.mem.Allocator.Error)!abi.SnapshotOutcome {
+        const held = try self.acquireEnv(id);
+        defer self.releaseEnv(held.job);
+        return held.env.snapshot(self.allocator);
+    }
+
     /// Refresh the expiry; returns seconds remaining afterwards.
     pub fn touch(self: *JobRegistry, id: []const u8, timeout_s: f64) JobError!f64 {
         if (!value.isValidJobId(id)) return error.InvalidJobId;

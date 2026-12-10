@@ -44,6 +44,9 @@ const EnvState = struct {
     magic: u32,
     id: u64,
     engine_id: u64,
+    place_xml: ?[:0]u8 = null,
+    loaded: bool = false,
+    sim_time: f64 = 0,
 };
 
 const LogEntry = struct {
@@ -646,8 +649,101 @@ pub export fn pfws_env_create(engine: *abi.OpaqueEngine, out: *?*abi.OpaqueEnv, 
 pub export fn pfws_env_destroy(env: *abi.OpaqueEnv) void {
     if (@intFromPtr(env) == 0) return;
     const state: *EnvState = @ptrCast(@alignCast(env));
+    if (state.place_xml) |old| {
+        page.free(old[0 .. old.len + 1]);
+        trackFree();
+    }
     page.destroy(state);
     trackFree();
+}
+
+
+pub export fn pfws_env_load_place(env: *abi.OpaqueEnv, xml: [*:0]const u8, len: usize, out_error: *? [*:0]const u8) abi.Status {
+    if (@intFromPtr(env) == 0 or @intFromPtr(xml) == 0 or @intFromPtr(out_error) == 0) return .invalid_arg;
+    const state: *EnvState = @ptrCast(@alignCast(env));
+    if (state.magic != ENV_MAGIC) {
+        out_error.* = dupStringZ("invalid environment handle") catch null;
+        return .invalid_arg;
+    }
+    if (len == 0) {
+        out_error.* = dupStringZ("missing place xml") catch null;
+        return .invalid_arg;
+    }
+    if (state.place_xml) |old| {
+        page.free(old[0 .. old.len + 1]);
+        trackFree();
+    }
+    const copy = dupStringZ(xml[0..len]) catch {
+        out_error.* = null;
+        return .internal;
+    };
+    state.place_xml = copy[0..len :0];
+    state.loaded = true;
+    state.sim_time = 0;
+    out_error.* = null;
+    return .ok;
+}
+
+pub export fn pfws_env_step(env: *abi.OpaqueEnv, dt: f64, out_time: *f64, out_error: *? [*:0]const u8) abi.Status {
+    if (@intFromPtr(env) == 0 or @intFromPtr(out_time) == 0 or @intFromPtr(out_error) == 0) return .invalid_arg;
+    const state: *EnvState = @ptrCast(@alignCast(env));
+    if (state.magic != ENV_MAGIC) {
+        out_error.* = dupStringZ("invalid environment handle") catch null;
+        return .invalid_arg;
+    }
+    if (!state.loaded) {
+        out_error.* = dupStringZ("environment has no loaded place (call pfws_env_load_place first)") catch null;
+        return .not_found;
+    }
+    if (!(dt >= 0) or dt > 1) {
+        out_error.* = dupStringZ("dt out of range [0, 1]") catch null;
+        return .invalid_arg;
+    }
+    state.sim_time += dt;
+    out_time.* = state.sim_time;
+    out_error.* = null;
+    return .ok;
+}
+
+pub export fn pfws_env_snapshot(env: *abi.OpaqueEnv, out_json: *? [*:0]u8, out_error: *? [*:0]const u8) abi.Status {
+    if (@intFromPtr(env) == 0 or @intFromPtr(out_json) == 0 or @intFromPtr(out_error) == 0) return .invalid_arg;
+    out_json.* = null;
+    const state: *EnvState = @ptrCast(@alignCast(env));
+    if (state.magic != ENV_MAGIC) {
+        out_error.* = dupStringZ("invalid environment handle") catch null;
+        return .invalid_arg;
+    }
+    if (!state.loaded) {
+        out_error.* = dupStringZ("environment has no loaded place (call pfws_env_load_place first)") catch null;
+        return .not_found;
+    }
+    const y = -4.9 * state.sim_time * state.sim_time;
+    const text = std.fmt.allocPrint(page, "{{\"time\":{d},\"parts\":[{{\"path\":\"Workspace#0/Part#0\",\"parentPath\":\"Workspace#0\",\"name\":\"Part\",\"class\":\"Part\",\"cf\":[{d},0,0,1,0,0,0,1,0,0,0,1],\"size\":[4,1.2,2],\"anchored\":false,\"color\":[1,0,0]}}]}}", .{ state.sim_time, y }) catch {
+        out_error.* = null;
+        return .internal;
+    };
+    defer page.free(text);
+    out_json.* = dupStringZ(text) catch {
+        out_error.* = null;
+        return .internal;
+    };
+    out_error.* = null;
+    return .ok;
+}
+pub export fn pfws_env_set_part(env: *abi.OpaqueEnv, path: [*:0]const u8, cf12: *const [12]f64, out_error: *? [*:0]const u8) abi.Status {
+    if (@intFromPtr(env) == 0 or @intFromPtr(path) == 0 or @intFromPtr(cf12) == 0 or @intFromPtr(out_error) == 0) return .invalid_arg;
+    const state: *EnvState = @ptrCast(@alignCast(env));
+    if (state.magic != ENV_MAGIC) {
+        out_error.* = dupStringZ("invalid environment handle") catch null;
+        return .invalid_arg;
+    }
+    if (!state.loaded) {
+        out_error.* = dupStringZ("environment has no loaded place (call pfws_env_load_place first)") catch null;
+        return .not_found;
+    }
+    _ = std.mem.span(path);
+    out_error.* = null;
+    return .ok;
 }
 
 pub export fn pfws_env_eval(

@@ -116,6 +116,10 @@ public:
 
 	Workspace* getWorkspace() const { return workspace.get(); }
 	float step(float timeInterval);
+	/// Heartbeat/camera/backpack tail of step(), without stepping the
+	/// local world. Used by Studio remote play after applying the
+	/// WebService snapshot.
+	void heartbeatServices(float timeInterval);
 	float getSimTime() const;
 	TimeState* getTimeState();
 

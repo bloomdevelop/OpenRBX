@@ -73,6 +73,12 @@ void RunService::setRunState(RunState state)
 	Notifier<RunService, RunTransition>::raise(transition);
 }
 
+void RunService::setStepCallback(std::function<void(float)> callback)
+{
+	std::scoped_lock lock(stepCallbackMutex);
+	stepCallback = std::move(callback);
+}
+
 void RunService::runProc(std::shared_ptr<DataModel> dataModel)
 {
 	double desiredTime = getRealTime();
@@ -117,13 +123,26 @@ void RunService::runProc(std::shared_ptr<DataModel> dataModel)
 		}
 
 		{
-			DataModel::Lock lock(dataModel);
-
-			if (stopRequested) {
-				break;
+			std::function<void(float)> callback;
+			{
+				std::scoped_lock lock(stepCallbackMutex);
+				callback = stepCallback;
 			}
 
-			dataModel->step(framePeriod);
+			if (callback) {
+				// Remote step: invoked without the DataModel lock (the
+				// callback does HTTP to the WebService, then locks to apply).
+				callback(framePeriod);
+			}
+			else {
+				DataModel::Lock lock(dataModel);
+
+				if (stopRequested) {
+					break;
+				}
+
+				dataModel->step(framePeriod);
+			}
 
 			stepCount++;
 			stepTime = desiredTime;

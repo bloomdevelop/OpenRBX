@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <ctime>
 #include <map>
 #include <memory>
@@ -80,6 +81,8 @@ private:
 	std::condition_variable runViewsDoneCondition;
 	std::condition_variable stateChangedCondition;
 	float framePeriod;
+	std::function<void(float)> stepCallback;
+	std::mutex stepCallbackMutex;
 	std::thread runThread;
 	std::recursive_mutex viewMutex;
 	Views views;
@@ -121,6 +124,10 @@ public:
 	bool isEditState() const { return runState == RS_NORMAL; }
 	bool isRunState() const { return runState == RS_RUNNING; }
 	bool isPauseState() const { return runState == RS_PAUSED; }
+
+	/// When set, runProc calls this instead of DataModel::step (Studio
+	/// remote play: physics/scripts run in the WebService process).
+	void setStepCallback(std::function<void(float)> callback);
 
 	void setPeriod(float period) { framePeriod = period; }
 	float getPeriod() { return framePeriod; }

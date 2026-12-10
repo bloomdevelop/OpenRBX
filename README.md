@@ -73,6 +73,10 @@ cmake --build build
 
 Once the build completes, the client (`Roblox`) and the RBXGS web service (`WebService`) are in the `build` folder with the libraries they load. The web service is the Zig port in [`WebService`](WebService/README.md); it loads `libpfws_engine.so` (the C++ ABI engine backed by the real Lua `DataModel`) from the same folder. Start it with `build/WebService --port 64989 --content build/content`.
 
+#### Studio remote play
+
+Pressing **Play** in Studio (`Roblox`) spawns the Zig `WebService` next to the executable automatically and runs world physics and all scripts there: Studio serializes the place into a WebService job (`POST /api/jobs/{id}/load`), steps it at 30 Hz (`/step`), and applies the part-transform snapshot (`/snapshot`) locally for rendering. The player character is the exception — it is simulated locally in Studio (no input lag) and streamed to the server each tick; local scripts are disabled during remote play. Set `OPENRBX_LOCAL_PLAY=1` to force the old fully-local Play, or `OPENRBX_WEBSERVICE=/path/to/WebService` to use a specific service binary. If no usable `WebService` is found next to Studio, Play falls back to local simulation.
+
 #### Development shell (Nix)
 
 On NixOS, or with Nix installed with flakes enabled, `flake.nix` provides a shell with the Linux build dependencies (CMake, Ninja, GCC, Perl, and the X11, OpenGL, GTK, WebKitGTK, and audio development packages):

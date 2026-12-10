@@ -786,12 +786,22 @@ bool CRobloxDoc::saveModified()
 void CRobloxDoc::pause()
 {
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
+	if (m_remotePlay && m_remotePlay->active()) {
+		m_remotePlay->setPaused(true);
+	}
 	RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->pause();
 }
 
 void CRobloxDoc::reset()
 {
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
+	if (m_remotePlay && m_remotePlay->active()) {
+		// Detach the remote step callback before tearing the session
+		// down; an in-flight tick checks `stopped` before applying.
+		RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->setStepCallback(nullptr);
+		m_remotePlay->stop();
+		m_remotePlay.reset();
+	}
 	if (dataModel()->create<RBX::RunService>()->getRunState() != RBX::RS_NORMAL) {
 		RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->reset();
 
@@ -813,13 +823,62 @@ void CRobloxDoc::reset()
 void CRobloxDoc::run()
 {
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
-	if (dataModel()->create<RBX::RunService>()->getRunState() == RBX::RS_NORMAL) {
+	RBX::RunService* runService = dataModel()->create<RBX::RunService>();
+	if (runService->getRunState() == RBX::RS_NORMAL) {
 		m_resetState.reset(SerializerV2::newRootElement());
 		dataModel()->writeChildren(m_resetState.get());
 	}
 
 	createLocalPlayer();
-	RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->run();
+
+	// Remote play: delegate physics + scripts to the embedded Zig
+	// WebService. Falls back to local play when no WebService
+	// executable is found next to Studio (or start/load fails).
+	bool remote = false;
+	if (!qEnvironmentVariableIsSet("OPENRBX_LOCAL_PLAY")) {
+		if (!m_remotePlay && WebServiceRemotePlay::available()) {
+			m_remotePlay = std::make_shared<WebServiceRemotePlay>(dataModel());
+		}
+		if (m_remotePlay && !m_remotePlay->active()) {
+			std::unique_ptr<XmlElement> root(SerializerV2::newRootElement());
+			dataModel()->writeChildren(root.get());
+			std::stringstream stream;
+			{
+				TextXmlWriterWithEmbeddedContent machine(stream);
+				machine.serialize(root.get());
+				stream.flush();
+			}
+			// Local scripts must not run during remote play (the
+			// WebService copy is authoritative); the reset path
+			// re-enables them via clearContents().
+			if (RBX::ScriptContext* context = dataModel()->create<RBX::ScriptContext>()) {
+				RBX::ScriptContext::propScriptsDisabled.setValue(context, true);
+				context->closeState();
+			}
+			remote = m_remotePlay->start(stream.str());
+			if (!remote) {
+				RBX::StandardOut::singleton()->print(
+					RBX::MESSAGE_WARNING, "WebService remote play unavailable, falling back to local play"
+				);
+				if (RBX::ScriptContext* context = RBX::ServiceProvider::find<RBX::ScriptContext>(dataModel().get())) {
+					RBX::ScriptContext::propScriptsDisabled.setValue(context, false);
+				}
+			}
+		}
+		else if (m_remotePlay && m_remotePlay->active()) {
+			remote = true;
+		}
+	}
+
+	if (remote) {
+		m_remotePlay->setPaused(false);
+		std::shared_ptr<WebServiceRemotePlay> remotePlay = m_remotePlay;
+		runService->setStepCallback([remotePlay](float dt) { remotePlay->remoteStep(dt); });
+	}
+	else {
+		runService->setStepCallback(nullptr);
+	}
+	runService->run();
 }
 
 void CRobloxDoc::insertLDraw()

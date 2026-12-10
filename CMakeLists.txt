@@ -867,6 +867,7 @@ add_executable(roblox WIN32
   Client/qt/StandardOutputView.cpp
   Client/qt/StatusBar.cpp
   Client/qt/VerbBinder.cpp
+  Client/qt/WebServiceRemotePlay.cpp
   Client/qt/WebToolbox.cpp
   Client/qt/WhidbeyStyle.cpp
   Client/qt/WorkspaceTabButtons.cpp
@@ -914,7 +915,7 @@ if (WIN32)
     "${OPENRBX_3RDPARTY}/webview2/include"
   )
 endif()
-add_dependencies(roblox runtime_files)
+add_dependencies(roblox runtime_files webservice)
 if (NOT WIN32)
   find_package(PkgConfig REQUIRED)
   string(REPLACE ";" "," OPENRBX_CLIENT_LINK_GROUP "${OPENRBX_CLIENT_ENGINE_LIBRARIES}")

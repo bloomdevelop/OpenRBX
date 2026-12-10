@@ -759,6 +759,88 @@ fn jobsRoute(srv: *Server, aa: std.mem.Allocator, method: std.http.Method, rest:
         try aw.writer.print("{{\"timeout\":{d}}}", .{touched.ok});
         return .{ .status = .ok, .content_type = "application/json", .body = aw.writer.buffer[0..aw.writer.end] };
     }
+    if (std.mem.eql(u8, action, "load")) {
+        if (method != .POST) return try methodNotAllowed(aa, "use POST");
+        var parsed = parseJsonBody(aa, body) orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "expected JSON object body");
+        defer parsed.deinit();
+        const obj = jsonObject(&parsed) orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "expected JSON object body");
+        const xml = fieldStr(obj, "xml") orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "missing 'xml'");
+        if (value.hasNul(xml) or xml.len == 0) {
+            return jsonError(aa, .bad_request, "invalid_argument", "xml must be non-empty and contain no NUL");
+        }
+        const xmlz = try dupeZ(aa, xml);
+        var loaded = srv.svc.loadPlace(id, xmlz);
+        defer loaded.deinit(srv.svc.allocator);
+        if (loaded == .err) return jsonFault(aa, &loaded.err);
+        const ok_body = try aa.dupe(u8, "{\"loaded\":true}");
+        return .{ .status = .ok, .content_type = "application/json", .body = ok_body };
+    }
+    if (std.mem.eql(u8, action, "step")) {
+        if (method != .POST) return try methodNotAllowed(aa, "use POST");
+        var parsed = parseJsonBody(aa, body) orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "expected JSON object body");
+        defer parsed.deinit();
+        const obj = jsonObject(&parsed) orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "expected JSON object body");
+        const dt = fieldNum(obj, "dt") orelse
+            return jsonError(aa, .bad_request, "invalid_argument", "missing 'dt'");
+        var parts: []abi.PartTransform = &.{};
+        if (obj.get("parts")) |parts_val| {
+            const arr = switch (parts_val) {
+                .array => |a| a,
+                else => return jsonError(aa, .bad_request, "invalid_argument", "'parts' must be an array"),
+            };
+            const list = try aa.alloc(abi.PartTransform, arr.items.len);
+            for (arr.items, 0..) |item, i| {
+                const entry = switch (item) {
+                    .object => |o| o,
+                    else => return jsonError(aa, .bad_request, "invalid_argument", "'parts' entries must be objects"),
+                };
+                const path = fieldStr(entry, "path") orelse
+                    return jsonError(aa, .bad_request, "invalid_argument", "'parts' entry missing 'path'");
+                if (value.hasNul(path) or path.len == 0) {
+                    return jsonError(aa, .bad_request, "invalid_argument", "'path' must be non-empty without NUL");
+                }
+                const cf_val = entry.get("cf") orelse
+                    return jsonError(aa, .bad_request, "invalid_argument", "'parts' entry missing 'cf'");
+                const cf_arr = switch (cf_val) {
+                    .array => |a| a,
+                    else => return jsonError(aa, .bad_request, "invalid_argument", "'cf' must be an array of 12 numbers"),
+                };
+                if (cf_arr.items.len != 12) {
+                    return jsonError(aa, .bad_request, "invalid_argument", "'cf' must be an array of 12 numbers");
+                }
+                var cf: [12]f64 = undefined;
+                for (cf_arr.items, 0..) |num, j| {
+                    cf[j] = switch (num) {
+                        .integer => |v| @as(f64, @floatFromInt(v)),
+                        .float => |v| v,
+                        else => return jsonError(aa, .bad_request, "invalid_argument", "'cf' must be an array of 12 numbers"),
+                    };
+                }
+                list[i] = .{ .path = path, .cf = cf };
+            }
+            parts = list;
+        }
+        var stepped = srv.svc.stepJob(id, dt, parts);
+        defer stepped.deinit(srv.svc.allocator);
+        if (stepped == .err) return jsonFault(aa, &stepped.err);
+        var aw = std.Io.Writer.Allocating.init(aa);
+        try aw.writer.print("{{\"time\":{d}}}", .{stepped.ok});
+        return .{ .status = .ok, .content_type = "application/json", .body = aw.writer.buffer[0..aw.writer.end] };
+    }
+    if (std.mem.eql(u8, action, "snapshot")) {
+        if (method != .GET and method != .POST) return try methodNotAllowed(aa, "use GET");
+        var snap = srv.svc.snapshotJob(id);
+        defer snap.deinit(srv.svc.allocator);
+        if (snap == .err) return jsonFault(aa, &snap.err);
+        // Copy into the request arena: the Outcome's text is freed on return.
+        const body_copy = try aa.dupe(u8, snap.ok);
+        return .{ .status = .ok, .content_type = "application/json", .body = body_copy };
+    }
     return notFound(aa);
 }
 
@@ -1091,6 +1173,35 @@ test "info and 404/405" {
 
     const mna = try callRoute(&t.srv, aa, .DELETE, "/api/status", "");
     try testing.expectEqual(std.http.Status.method_not_allowed, mna.status);
+}
+
+test "studio load/step/snapshot routes" {
+    var t = try testServer();
+    defer t.deinit();
+    t.srv.shutdown = &t.flag;
+    const aa = t.arena.allocator();
+
+    const before = try callRoute(&t.srv, aa, .POST, "/api/jobs/studio/step", "{\"dt\":0.5}");
+    try testing.expectEqual(std.http.Status.not_found, before.status);
+
+    const opened = try callRoute(&t.srv, aa, .POST, "/api/jobs/studio", "{\"script\":\"\",\"timeout\":60}");
+    try testing.expectEqual(std.http.Status.ok, opened.status);
+
+    const loaded = try callRoute(&t.srv, aa, .POST, "/api/jobs/studio/load", "{\"xml\":\"<roblox/>\"}");
+    try testing.expectEqual(std.http.Status.ok, loaded.status);
+    try testing.expect(std.mem.indexOf(u8, loaded.body, "\"loaded\":true") != null);
+
+    const stepped = try callRoute(&t.srv, aa, .POST, "/api/jobs/studio/step", "{\"dt\":1}");
+    try testing.expectEqual(std.http.Status.ok, stepped.status);
+    try testing.expect(std.mem.indexOf(u8, stepped.body, "\"time\":1") != null);
+
+    const snap = try callRoute(&t.srv, aa, .GET, "/api/jobs/studio/snapshot", "");
+    try testing.expectEqual(std.http.Status.ok, snap.status);
+    try testing.expect(std.mem.indexOf(u8, snap.body, "\"path\":\"Workspace#0/Part#0\"") != null);
+    try testing.expect(std.mem.indexOf(u8, snap.body, "-4.9") != null);
+
+    const bad = try callRoute(&t.srv, aa, .POST, "/api/jobs/studio/step", "{}");
+    try testing.expectEqual(std.http.Status.bad_request, bad.status);
 }
 
 test "json facade round trip" {

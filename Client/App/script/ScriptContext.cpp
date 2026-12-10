@@ -620,9 +620,33 @@ void ScriptContext::resume(
 	}
 }
 
+namespace {
+
+/// The character's Animate script is purely cosmetic (it drives Motor
+/// DesiredAngles from local Humanoid state events). Studio remote play
+/// disables local scripts so the WebService copy is authoritative, but
+/// must still let Animate run locally or the character plays no
+/// animations. Identified structurally: named "Animate" with a
+/// "Humanoid" sibling under the character model.
+bool isCharacterAnimateScript(Script* script)
+{
+	if (!script || script->getName() != "Animate") {
+		return false;
+	}
+	Instance* parent = script->getParent();
+	return parent && parent->findFirstChildByName("Humanoid") != nullptr;
+}
+
+} // namespace
+
 void ScriptContext::startScript(std::shared_ptr<Script> script)
 {
-	if (scriptsDisabled) {
+	if (scriptsDisabled && isCharacterAnimateScript(script.get())) {
+		StandardOut::singleton()->print(
+			MESSAGE_INFO, "Character Animate script started locally (scripts otherwise disabled)"
+		);
+	}
+	if (scriptsDisabled && !isCharacterAnimateScript(script.get())) {
 		pendingScripts.push_back(script);
 		return;
 	}
@@ -748,12 +772,17 @@ void ScriptContext::call(
 
 void ScriptContext::startPendingScripts()
 {
-	if (!scriptsDisabled) {
-		std::vector<std::shared_ptr<Script>> copy(pendingScripts);
-		pendingScripts.clear();
+	std::vector<std::shared_ptr<Script>> copy(pendingScripts);
+	pendingScripts.clear();
 
-		std::for_each(copy.begin(), copy.end(), [this](const std::shared_ptr<Script>& script) { startScript(script); });
-	}
+	std::for_each(copy.begin(), copy.end(), [this](const std::shared_ptr<Script>& script) {
+		if (!scriptsDisabled || isCharacterAnimateScript(script.get())) {
+			startScript(script);
+		}
+		else {
+			pendingScripts.push_back(script);
+		}
+	});
 }
 
 void ScriptContext::onChangedScriptEnabled(const Reflection::PropertyDescriptor&)

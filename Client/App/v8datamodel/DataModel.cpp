@@ -176,16 +176,19 @@ float DataModel::step(float timeInterval)
 		runService->raiseStepped(getSimTime(), timeInterval);
 	}
 
-	{
-		Profiling::Mark mark(*workspace->profileRunServiceHeartbeat, true);
-		runService->raiseHeartbeat(getSimTime(), timeInterval);
-	}
+	heartbeatServices(timeInterval);
+
+	return timeInterval;
+}
+
+void DataModel::heartbeatServices(float timeInterval)
+{
+	Profiling::Mark mark(*workspace->profileRunServiceHeartbeat, true);
+	runService->raiseHeartbeat(getSimTime(), timeInterval);
 
 	workspace->getCamera()->onHeartbeat();
 
 	localBackpack->onHeartbeat();
-
-	return timeInterval;
 }
 
 void DataModel::onEvent(const RunService* source, RunTransition event)

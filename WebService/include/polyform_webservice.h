@@ -107,6 +107,32 @@ pfws_status pfws_engine_take_logs(pfws_engine *engine, size_t max, pfws_log_mess
 void        pfws_free_string(const char *s);
 void        pfws_free_values(pfws_value *values, size_t count);
 void        pfws_free_logs(pfws_log_message *msgs, size_t count);
+/* Studio remote-play extensions (optional symbols, ABI v1 compatible).
+ * Engines that do not export them are rejected by the Zig bridge with
+ * error.Unsupported. `pfws_env_load_place` replaces the environment's
+ * DataModel contents with a serialized place (Roblox XML), switches the
+ * environment to manual stepping (its internal run thread is stopped),
+ * creates a ScriptContext if the place has none, and puts RunService in
+ * the running state. `pfws_env_step` advances physics + scripts by dt
+ * seconds and reports simulated time. `pfws_env_snapshot` returns a
+ * malloc'd JSON document (release with pfws_free_string):
+ *   {"time":<simTime>,"parts":[{"path":"Workspace#0/Part#0",
+ *     "parentPath":"Workspace#0","name":...,"class":...,
+ *     "cf":[px,py,pz,m00,m01,m02,m10,m11,m12,m20,m21,m22],
+ *     "size":[x,y,z],"anchored":bool,"color":[r,g,b]}]}
+ * Identity is a full name path ("Name#ordinal" segments, ordinal =
+ * index among same-named siblings, from the DataModel's children):
+ * Guid indices are per-process counters and do NOT survive the XML
+ * round-trip, whereas paths are computed identically on both sides. */
+pfws_status pfws_env_load_place(pfws_environment *env, const char *xml, size_t len, const char **out_error);
+pfws_status pfws_env_step(pfws_environment *env, double dt, double *out_time, const char **out_error);
+pfws_status pfws_env_snapshot(pfws_environment *env, char **out_json, const char **out_error);
+/* Drive one part to an absolute CFrame (12 doubles: translation xyz then
+ * rotation rows m00..m22, matching the snapshot "cf" array). Used for the
+ * client-authoritative character: Studio simulates its own character and
+ * streams part transforms here; the engine character copy is anchored at
+ * load time so world physics collides against it without integrating it. */
+pfws_status pfws_env_set_part(pfws_environment *env, const char *path, const double *cf12, const char **out_error);
 
 #ifdef __cplusplus
 } /* extern "C" */

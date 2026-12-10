@@ -50,6 +50,8 @@ pub fn Outcome(comptime T: type) type {
             } else if (T == JobList) {
                 for (payload.jobs) |id| allocator.free(id);
                 allocator.free(payload.jobs);
+            } else if (T == []u8) {
+                allocator.free(payload.*);
             } else {
                 // Scalars (f64, usize, void) and borrowed strings need no cleanup.
             }
@@ -213,6 +215,63 @@ pub const Service = struct {
             return .{ .err = self.fault(.engine_error, "out of memory") };
         };
         return self.mapEvalOutcome(outcome);
+    }
+
+    fn mapPlaceOutcome(self: *const Service, outcome: abi.PlaceOutcome) Outcome(void) {
+        var o = outcome;
+        defer o.deinit(self.allocator);
+        if (o == .ok) return .{ .ok = {} };
+        const code: FaultCode = if (o.err.status == .not_found) .job_not_found else .engine_error;
+        return .{ .err = self.faultf(code, "{s}", .{o.err.message}) };
+    }
+
+    /// Studio remote play: load a serialized place into a job environment.
+    pub fn loadPlace(self: *Service, id: []const u8, xml: [:0]const u8) Outcome(void) {
+        const outcome = self.jobs.loadPlace(id, xml) catch |err| {
+            return .{ .err = switch (err) {
+                error.InvalidJobId => self.faultf(.invalid_job_id, "invalid job id '{s}'", .{id}),
+                error.JobNotFound => self.faultf(.job_not_found, "job '{s}' not found", .{id}),
+                error.BadTimeout => self.fault(.invalid_argument, "invalid timeout"),
+                error.OutOfMemory => self.fault(.engine_error, "out of memory"),
+            } };
+        };
+        return self.mapPlaceOutcome(outcome);
+    }
+
+    /// Studio remote play: step physics + scripts; returns simulated time.
+    pub fn stepJob(self: *Service, id: []const u8, dt: f64, parts: []const abi.PartTransform) Outcome(f64) {
+        var outcome = self.jobs.step(id, dt, parts) catch |err| {
+            return .{ .err = switch (err) {
+                error.InvalidJobId => self.faultf(.invalid_job_id, "invalid job id '{s}'", .{id}),
+                error.JobNotFound => self.faultf(.job_not_found, "job '{s}' not found", .{id}),
+                error.BadTimeout => self.fault(.invalid_argument, "invalid timeout"),
+                error.OutOfMemory => self.fault(.engine_error, "out of memory"),
+            } };
+        };
+        defer outcome.deinit(self.allocator);
+        if (outcome == .ok) return .{ .ok = outcome.ok };
+        const code: FaultCode = if (outcome.err.status == .not_found) .job_not_found else .engine_error;
+        return .{ .err = self.faultf(code, "{s}", .{outcome.err.message}) };
+    }
+
+    /// Studio remote play: JSON snapshot text of the job env's parts.
+    pub fn snapshotJob(self: *Service, id: []const u8) Outcome([]u8) {
+        var outcome = self.jobs.snapshot(id) catch |err| {
+            return .{ .err = switch (err) {
+                error.InvalidJobId => self.faultf(.invalid_job_id, "invalid job id '{s}'", .{id}),
+                error.JobNotFound => self.faultf(.job_not_found, "job '{s}' not found", .{id}),
+                error.BadTimeout => self.fault(.invalid_argument, "invalid timeout"),
+                error.OutOfMemory => self.fault(.engine_error, "out of memory"),
+            } };
+        };
+        defer outcome.deinit(self.allocator);
+        if (outcome == .ok) {
+            const text = self.allocator.dupe(u8, outcome.ok) catch
+                return .{ .err = self.fault(.engine_error, "out of memory") };
+            return .{ .ok = text };
+        }
+        const code: FaultCode = if (outcome.err.status == .not_found) .job_not_found else .engine_error;
+        return .{ .err = self.faultf(code, "{s}", .{outcome.err.message}) };
     }
 
     /// Refresh the expiry; returns seconds remaining afterwards.

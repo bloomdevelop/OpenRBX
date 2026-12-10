@@ -7,6 +7,7 @@
 #include "v8datamodel/DocumentVerbs.h"
 
 #include <memory>
+#include "WebServiceRemotePlay.h"
 #include <string>
 #include <vector>
 
@@ -119,6 +120,7 @@ private:
 	std::unique_ptr<XmlElement> m_resetState;
 	std::vector<RBX::Verb*> m_ownedVerbs;
 	std::unique_ptr<RBX::DocumentVerbs> m_commands;
+	std::shared_ptr<WebServiceRemotePlay> m_remotePlay;
 	std::shared_ptr<CWorkspace> m_workspace;
 };
 
