@@ -22,6 +22,7 @@
 #include "RobloxView.h"
 #include "RobloxWnd.h"
 #include "ScriptDoc.h"
+#include "StartPageView.h"
 #include "SystemMessageBox.h"
 #include "VersionInfo.h"
 #include "WhidbeyStyle.h"
@@ -64,6 +65,7 @@ static const unsigned installerQuitStringId = 196;
 static const unsigned crashReportTemplateId = 124;
 static const unsigned playDocumentResourceId = 129;
 static const unsigned browserDocumentResourceId = 185;
+static const unsigned startPageResourceId = 219;
 static const unsigned objectBrowserResourceId = 138;
 static const unsigned scriptDocumentResourceId = 207;
 static const int recentFileListSize = 6;
@@ -176,6 +178,7 @@ public:
 
 	PlayDocumentTemplate* playTemplate;
 	DocumentTemplate* browserTemplate;
+	DocumentTemplate* startPageTemplate;
 	DocumentTemplate* scriptTemplate;
 	DocumentTemplate* objectBrowserTemplate;
 };
@@ -200,6 +203,11 @@ IDEDocumentManager::IDEDocumentManager(bool no3D)
 		[]() -> View* { return new CIDEBrowserView; }
 	);
 	addTemplate(browserTemplate);
+
+	startPageTemplate = new DocumentTemplate(
+		startPageResourceId, []() -> Document* { return new CNullDoc; }, []() -> View* { return new CStartPageView; }
+	);
+	addTemplate(startPageTemplate);
 
 	scriptTemplate = new DocumentTemplate(
 		scriptDocumentResourceId,
@@ -539,7 +547,7 @@ bool CRobloxApp::showMainFrame(bool gameLayout)
 
 void CRobloxApp::openStartPage()
 {
-	m_documentManager->browserTemplate->openDocument(QString());
+	m_documentManager->startPageTemplate->openDocument(QString());
 }
 
 void CRobloxApp::openScriptDocument(std::shared_ptr<RBX::Script> script)
@@ -626,6 +634,11 @@ void CRobloxApp::openRecentFile(unsigned index)
 	if (!m_documentManager->openDocument(file)) {
 		m_recentFiles.erase(m_recentFiles.begin() + index);
 	}
+}
+
+std::vector<QString> CRobloxApp::recentFilePaths() const
+{
+	return m_recentFiles;
 }
 
 static QString abbreviateName(const QString& canon, int cchMax, bool atLeastName)

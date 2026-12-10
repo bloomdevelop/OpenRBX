@@ -508,6 +508,7 @@ static const std::map<unsigned, const char*> strings = {
 	{200, "Chat"},
 	{207, "Script\n\n\n\n\n\n"},
 	{208, "Scripts (*.rbxs;*.lua;*.txt)|*.rbxs; *.lua; *.txt|All Files (*.*)|*.*||"},
+	{219, "Start Page\n\n\n\n\n\n"},
 	{9122, "\n&Add or Remove Buttons"},
 	{9123, "\n&Reset Toolbar"},
 	{9135, "\nPencil"},

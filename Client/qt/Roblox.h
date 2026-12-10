@@ -89,7 +89,9 @@ public:
 		QString& fileName, unsigned titleId, unsigned flags, bool open, DocumentTemplate* documentTemplate
 	);
 	void addToRecentFileList(const QString& pathName);
+	std::vector<QString> recentFilePaths() const;
 	std::vector<QString> recentFileDisplayNames() const;
+	void openRecentFile(unsigned index);
 	bool saveAllModified();
 	void closeAllDocuments();
 
@@ -103,7 +105,6 @@ private:
 	bool initInstance(int argc, char** argv);
 	void loadSettings();
 	void loadRecentFileList(int size);
-	void openRecentFile(unsigned index);
 	bool processShellCommand(const CRobloxCommandLineInfo& commandLine);
 	bool startPlayTest();
 	bool executeScript(const std::string& script);

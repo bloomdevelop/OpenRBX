@@ -756,6 +756,7 @@ BEGIN
 	200 "Chat"
 	207 "Script\n\n\n\n\n\n"
 	208 "Scripts (*.rbxs;*.lua;*.txt)|*.rbxs; *.lua; *.txt|All Files (*.*)|*.*||"
+	219 "Start Page\n\n\n\n\n\n"
 	32805 "Save the selection as a Model to a file"
 	32807 "Pan Left\nPan Left"
 	32808 "Pan Right\nPan Right"
