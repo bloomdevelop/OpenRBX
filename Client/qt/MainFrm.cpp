@@ -30,14 +30,11 @@
 #include "WhidbeyStyle.h"
 #include "WorkspaceTabButtons.h"
 #include "util/FileSystem.h"
-#include "util/Log.h"
 #include "util/scopedassign.h"
 #include "v8datamodel/Accoutrement.h"
 #include "v8datamodel/ToolsPart.h"
 
-#include <G3D/Color3uint8.h>
-#include <GLG3D/Texture.h>
-#include <GLG3D/VARArea.h>
+#include <G3D/Vector2int16.h>
 #include <QAbstractNativeEventFilter>
 #include <QAction>
 #include <QApplication>
@@ -78,6 +75,7 @@
 #include <QWidgetAction>
 #include <QtEndian>
 #include <functional>
+#include <iterator>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -127,9 +125,7 @@ private:
 };
 #endif
 
-static const unsigned indicators[] = {
-	0, ID_INDICATOR_TIME, ID_INDICATOR_FPS, ID_INDICATOR_TEXTURE_MEMORY, ID_INDICATOR_VAR_MEMORY
-};
+static const unsigned indicators[] = {0, ID_INDICATOR_TIME, ID_INDICATOR_FPS};
 
 static const unsigned mouseToolBarId = 135;
 static const unsigned testToolBarId = 137;
@@ -243,14 +239,6 @@ CMainFrame::CMainFrame()
 	}
 	addCommandUpdate(ID_INDICATOR_TIME, [](CommandState& state) { state.text = QString(); });
 	addCommandUpdate(ID_INDICATOR_FPS, [](CommandState& state) { state.text = QString(); });
-	addCommandUpdate(ID_INDICATOR_VAR_MEMORY, [](CommandState& state) {
-		std::string memory = RBX::Log::formatMem(G3D::VARArea::sizeOfAllVARAreasInMemory());
-		state.text = QStringLiteral("VAR %1").arg(memory.c_str());
-	});
-	addCommandUpdate(ID_INDICATOR_TEXTURE_MEMORY, [](CommandState& state) {
-		std::string memory = RBX::Log::formatMem(G3D::Texture::sizeOfAllTexturesInMemory());
-		state.text = QStringLiteral("TEX %1").arg(memory.c_str());
-	});
 	addCommandUpdate(ID_VIEW_GAME_LAYOUT, [this](CommandState& state) { state.checked = m_gameLayout; });
 	addCommandUpdate(ID_VIEW_FULL_SCREEN, [this](CommandState& state) { state.checked = m_fullScreen; });
 }
@@ -371,7 +359,7 @@ void CMainFrame::createStatusBar()
 			m_indicators[0]->setText(Resources::string(idleMessageStringId));
 		}
 	});
-	for (int i = 1; i < 5; i++) {
+	for (int i = 1; i < static_cast<int>(std::size(indicators)); i++) {
 		m_indicators[i] = new QLabel(bar);
 		QFont font = m_indicators[i]->font();
 		font.setKerning(false);
@@ -999,9 +987,8 @@ bool CMainFrame::loadLayout()
 			}
 		}
 	}
-	else if (
-		ImportedLayout original; importLayout(QFileInfo(m_layoutFile).dir().filePath("IDESettings.xml"), original)
-	) {
+	else if (ImportedLayout original;
+			 importLayout(QFileInfo(m_layoutFile).dir().filePath("IDESettings.xml"), original)) {
 		for (auto& [id, position] : original.barPositions) {
 			if (auto toolBar = m_toolBarsById.find(id); toolBar != m_toolBarsById.end()) {
 				toolBar->second->setProperty("dockPosition", position.x());
@@ -1400,8 +1387,7 @@ void CMainFrame::restorePlacement(bool show)
 	}
 
 	QRect restored = geometry();
-	if (restored.width() < minimumWindowSize || restored.height() < minimumWindowSize ||
-		!work.intersects(restored)) {
+	if (restored.width() < minimumWindowSize || restored.height() < minimumWindowSize || !work.intersects(restored)) {
 		QSize size(work.width() * 3 / 4, work.height() * 3 / 4);
 		setGeometry(QRect(work.topLeft(), size.boundedTo(work.size())));
 	}
@@ -4072,7 +4058,7 @@ void CMainFrame::updateCommandUI()
 		routeCommandUpdate(commandRoute(), ID_TOOL_FILL, fill);
 		m_fillColorButton->setEnabled(fill.enabled || customize);
 
-		for (int i = 1; i < 5; i++) {
+		for (int i = 1; i < static_cast<int>(std::size(indicators)); i++) {
 			CommandState state;
 			routeCommandUpdate(commandRoute(), indicators[i], state);
 			if (state.text) {
