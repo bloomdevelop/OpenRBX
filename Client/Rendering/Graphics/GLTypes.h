@@ -2,7 +2,6 @@
 #define RBXGRAPHICS_GLTYPES_H
 
 #include <GL/gl.h>
-
 #include <cstddef>
 
 // The vendored G3D headers ship an old glext.h that shadows the system one.
@@ -142,6 +141,20 @@ typedef void(APIENTRY* PFNGLUNIFORM4FVPROC)(GLint, GLsizei, const GLfloat*);
 typedef void(APIENTRY* PFNGLUNIFORMMATRIX4FVPROC)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void(APIENTRY* PFNGLUSEPROGRAMPROC)(GLuint);
 typedef void(APIENTRY* PFNGLVERTEXATTRIBPOINTERPROC)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
+
+// Optional entry points shared by desktop GL 3 and OpenGL ES. GLES2 does
+// not expose the draw/read buffer selectors, so they are loaded lazily.
+typedef void(APIENTRY* PFNGLDRAWBUFFERPROC)(GLenum);
+typedef void(APIENTRY* PFNGLREADBUFFERPROC)(GLenum);
+typedef void(APIENTRY* PFNGLCLEARDEPTHPROC)(GLfloat);
+typedef void(APIENTRY* PFNGLGENERATEMIPMAPPROC)(GLenum);
+typedef void(APIENTRY* PFNGLREADPIXELSPROC)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+
+// GLES2 exposes instancing through EXT names; GLES3 and desktop GL use the
+// core entry points loaded by the declarations above.
+typedef void(APIENTRY* PFNGLDRAWELEMENTSINSTANCEDEXTPROC)(GLenum, GLsizei, GLenum, const void*, GLsizei);
+typedef void(APIENTRY* PFNGLVERTEXATTRIBDIVISOREXTPROC)(GLuint, GLuint);
+
 typedef void(APIENTRY* PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
 typedef void(APIENTRY* PFNGLDELETEFRAMEBUFFERSPROC)(GLsizei, const GLuint*);
 typedef void(APIENTRY* PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
@@ -195,7 +208,9 @@ typedef GLenum(APIENTRY* PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
 #endif
 
 typedef void(APIENTRY* PFNGLDRAWELEMENTSINSTANCEDPROC)(GLenum, GLsizei, GLenum, const void*, GLsizei);
-typedef void(APIENTRY* PFNGLBLITFRAMEBUFFERPROC)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+typedef void(APIENTRY* PFNGLBLITFRAMEBUFFERPROC)(
+	GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum
+);
 typedef void(APIENTRY* PFNGLVERTEXATTRIBDIVISORPROC)(GLuint, GLuint);
 typedef void(APIENTRY* PFNGLSTENCILOPSEPARATEPROC)(GLenum, GLenum, GLenum, GLenum);
 

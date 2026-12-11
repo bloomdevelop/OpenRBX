@@ -6,15 +6,19 @@
 #endif
 
 #include "GLFunctions.h"
-
 #include "util/standardout.h"
 
 #include <G3D/GImage.h>
 
-#include <GL/glu.h>
+// Xlib (pulled in by the vendored G3D headers) defines None as a macro;
+// it shadows BlendMode::None below.
+#ifdef None
+#undef None
+#endif
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -602,6 +606,158 @@ void main()
 	gl_FragColor = texture2D(u_texture, v_uv) * v_color;
 }
 )";
+const char* postVertexShader = R"(#version 120
+attribute vec2 a_position;
+
+varying vec2 v_uv;
+
+void main()
+{
+	v_uv = a_position * 0.5 + 0.5;
+	gl_Position = vec4(a_position, 0.0, 1.0);
+}
+)";
+
+// Optional G3D parity: Reinhard-style tone mapping and a depth-aware blur.
+// Both are compiled into one program and selected by uniforms so the normal
+// (disabled) path is a single texture fetch per pixel.
+const char* postFragmentShader = R"(#version 120
+uniform sampler2D u_scene;
+uniform sampler2D u_depth;
+uniform vec2 u_texelSize;
+uniform float u_blurAmount;
+uniform int u_toneMapEnabled;
+uniform int u_blurEnabled;
+
+varying vec2 v_uv;
+
+vec3 toneMap(vec3 color)
+{
+	vec3 mapped = max(color, vec3(0.0)) / (max(color, vec3(0.0)) + vec3(1.0));
+	return pow(mapped, vec3(1.0 / 2.2));
+}
+
+vec3 depthBlur(vec2 uv)
+{
+	float centreDepth = texture2D(u_depth, uv).r;
+	vec3 sum = texture2D(u_scene, uv).rgb;
+	float total = 1.0;
+	for (int i = 0; i < 8; ++i) {
+		float angle = float(i) * 0.78539816339;
+		vec2 offset = vec2(cos(angle), sin(angle)) * u_texelSize * (u_blurAmount * 2.0 + 1.0);
+		float depth = texture2D(u_depth, uv + offset).r;
+		float weight = 1.0 / (1.0 + 80.0 * abs(depth - centreDepth));
+		sum += texture2D(u_scene, uv + offset).rgb * weight;
+		total += weight;
+	}
+	return sum / total;
+}
+
+void main()
+{
+	vec4 result = texture2D(u_scene, v_uv);
+	if (u_blurEnabled == 1) {
+		result.rgb = depthBlur(v_uv);
+	}
+	if (u_toneMapEnabled == 1) {
+		result.rgb = toneMap(result.rgb);
+	}
+	gl_FragColor = result;
+}
+)";
+
+void replaceAll(std::string& text, const char* from, const char* to)
+{
+	const std::string needle(from);
+	if (needle.empty()) {
+		return;
+	}
+	const std::string replacement(to);
+	std::size_t position = 0;
+	while ((position = text.find(needle, position)) != std::string::npos) {
+		text.replace(position, needle.size(), replacement);
+		position += replacement.size();
+	}
+}
+
+// Rewrites shadow2D(sampler, coord).r into either a GLES3 texture() call
+// or a constant lit value for GLES2 (which has no depth-compare sampler).
+void replaceShadowCompare(std::string& text, const char* replacement)
+{
+	const std::string call("shadow2D(");
+	std::size_t position = 0;
+	while ((position = text.find(call, position)) != std::string::npos) {
+		std::size_t cursor = position + call.size();
+		int depth = 1;
+		while (cursor < text.size() && depth > 0) {
+			if (text[cursor] == '(') {
+				++depth;
+			}
+			else if (text[cursor] == ')') {
+				--depth;
+			}
+			++cursor;
+		}
+		std::string arguments = text.substr(position + call.size(), cursor - position - call.size() - 1);
+		// Drop the trailing .r so the result works for both float and vec4.
+		if (cursor < text.size() && text[cursor] == '.') {
+			std::size_t end = cursor + 1;
+			while (end < text.size() && std::isalpha(static_cast<unsigned char>(text[end]))) {
+				++end;
+			}
+			cursor = end;
+		}
+		std::string result(replacement);
+		if (result == "texture") {
+			result = "texture(" + arguments + ")";
+		}
+		text.replace(position, cursor - position, result);
+		position += result.size();
+	}
+}
+
+std::string translateShader(const char* source, bool vertex, ShaderDialect dialect)
+{
+	std::string result(source);
+	if (dialect == ShaderDialect::Desktop) {
+		return result;
+	}
+
+	// GLSL ES 1.00 cannot resize a mat4 to mat3 in a constructor.
+	replaceAll(result, "mat3(u_model)", "mat3(u_model[0].xyz, u_model[1].xyz, u_model[2].xyz)");
+
+	if (dialect == ShaderDialect::GLES3) {
+		replaceAll(result, "#version 120", "#version 300 es");
+		const char* prefix = vertex ? "precision highp float;\nprecision highp int;\n"
+									: "precision highp float;\nprecision highp int;\nout vec4 rbxFragColor;\n#define "
+									  "gl_FragColor rbxFragColor\n";
+		const std::size_t versionEnd = result.find('\n');
+		result.insert(versionEnd == std::string::npos ? result.size() : versionEnd + 1, prefix);
+		replaceAll(result, "attribute ", vertex ? "in " : "in ");
+		replaceAll(result, "varying ", vertex ? "out " : "in ");
+		replaceAll(result, "texture2D(", "texture(");
+		replaceAll(result, "textureCube(", "texture(");
+		replaceAll(result, "uniform sampler2D", "uniform highp sampler2D");
+		replaceAll(result, "uniform samplerCube", "uniform highp samplerCube");
+		replaceShadowCompare(result, "texture");
+	}
+	else {
+		replaceAll(result, "#version 120", "#version 100");
+		const char* prefix =
+			vertex
+				? "precision highp float;\nprecision highp int;\n"
+				: "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
+				  "precision mediump int;\n";
+		const std::size_t versionEnd = result.find('\n');
+		result.insert(versionEnd == std::string::npos ? result.size() : versionEnd + 1, prefix);
+		// GLES2 has neither cube depth-compare samplers nor guaranteed depth
+		// textures: shadow maps are disabled by createShadows and every
+		// sampler is bound to a harmless white texture.
+		replaceAll(result, "sampler2DShadow", "sampler2D");
+		replaceShadowCompare(result, "1.0");
+	}
+	return result;
+}
 
 GLuint compileShader(GLenum type, const char* source, std::string& error)
 {
@@ -624,15 +780,23 @@ GLuint compileShader(GLenum type, const char* source, std::string& error)
 }
 
 GLuint linkProgram(
-	const char* vertexSource, const char* fragmentSource, const char* const attributeNames[], int attributeCount,
-	std::string& error
+	const char* vertexSource,
+	const char* fragmentSource,
+	const char* const attributeNames[],
+	int attributeCount,
+	std::string& error,
+	ShaderDialect dialect
 )
 {
-	GLuint vertexShader = compileShader(GL_VERTEX_SHADER, vertexSource, error);
+	std::string vertex = translateShader(vertexSource, true, dialect);
+	std::string fragment = translateShader(fragmentSource, false, dialect);
+	const char* vertexText = vertex.c_str();
+	const char* fragmentText = fragment.c_str();
+	GLuint vertexShader = compileShader(GL_VERTEX_SHADER, vertexText, error);
 	if (!vertexShader) {
 		return 0;
 	}
-	GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fragmentSource, error);
+	GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fragmentText, error);
 	if (!fragmentShader) {
 		glDeleteShader(vertexShader);
 		return 0;
@@ -672,8 +836,8 @@ bool validTextureSize(const TextureDesc& desc)
 {
 	constexpr int maxDimension = 16384;
 	constexpr std::size_t maxPixels = 1u << 26;
-	return desc.width > 0 && desc.height > 0 && desc.width <= maxDimension && desc.height <= maxDimension
-		&& static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height) <= maxPixels;
+	return desc.width > 0 && desc.height > 0 && desc.width <= maxDimension && desc.height <= maxDimension &&
+		   static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height) <= maxPixels;
 }
 
 std::vector<unsigned char> convertToRGBA(const TextureDesc& desc)
@@ -728,12 +892,15 @@ bool loadShadowFunctions()
 		return false;
 	}
 	shadowGenFramebuffers = reinterpret_cast<GL::PFNGLGENFRAMEBUFFERSPROC>(getProcAddress("glGenFramebuffers"));
-	shadowDeleteFramebuffers = reinterpret_cast<GL::PFNGLDELETEFRAMEBUFFERSPROC>(getProcAddress("glDeleteFramebuffers"));
+	shadowDeleteFramebuffers =
+		reinterpret_cast<GL::PFNGLDELETEFRAMEBUFFERSPROC>(getProcAddress("glDeleteFramebuffers"));
 	shadowBindFramebuffer = reinterpret_cast<GL::PFNGLBINDFRAMEBUFFERPROC>(getProcAddress("glBindFramebuffer"));
-	shadowFramebufferTexture2D = reinterpret_cast<GL::PFNGLFRAMEBUFFERTEXTURE2DPROC>(getProcAddress("glFramebufferTexture2D"));
-	shadowCheckFramebufferStatus = reinterpret_cast<GL::PFNGLCHECKFRAMEBUFFERSTATUSPROC>(getProcAddress("glCheckFramebufferStatus"));
-	return shadowGenFramebuffers && shadowDeleteFramebuffers && shadowBindFramebuffer
-		&& shadowFramebufferTexture2D && shadowCheckFramebufferStatus;
+	shadowFramebufferTexture2D =
+		reinterpret_cast<GL::PFNGLFRAMEBUFFERTEXTURE2DPROC>(getProcAddress("glFramebufferTexture2D"));
+	shadowCheckFramebufferStatus =
+		reinterpret_cast<GL::PFNGLCHECKFRAMEBUFFERSTATUSPROC>(getProcAddress("glCheckFramebufferStatus"));
+	return shadowGenFramebuffers && shadowDeleteFramebuffers && shadowBindFramebuffer && shadowFramebufferTexture2D &&
+		   shadowCheckFramebufferStatus;
 }
 
 // Instancing is optional for the same reason: without it the shadow pass
@@ -747,11 +914,18 @@ bool loadInstancingFunctions()
 		return true;
 	}
 	void* (*getProcAddress)(const char*) = GL::platformGetProcAddress();
-	if (!getProcAddress) {
-		return false;
+	shadowDrawElementsInstanced =
+		reinterpret_cast<GL::PFNGLDRAWELEMENTSINSTANCEDPROC>(getProcAddress("glDrawElementsInstanced"));
+	shadowVertexAttribDivisor =
+		reinterpret_cast<GL::PFNGLVERTEXATTRIBDIVISORPROC>(getProcAddress("glVertexAttribDivisor"));
+	if (!shadowDrawElementsInstanced) {
+		shadowDrawElementsInstanced =
+			reinterpret_cast<GL::PFNGLDRAWELEMENTSINSTANCEDPROC>(getProcAddress("glDrawElementsInstancedEXT"));
 	}
-	shadowDrawElementsInstanced = reinterpret_cast<GL::PFNGLDRAWELEMENTSINSTANCEDPROC>(getProcAddress("glDrawElementsInstanced"));
-	shadowVertexAttribDivisor = reinterpret_cast<GL::PFNGLVERTEXATTRIBDIVISORPROC>(getProcAddress("glVertexAttribDivisor"));
+	if (!shadowVertexAttribDivisor) {
+		shadowVertexAttribDivisor =
+			reinterpret_cast<GL::PFNGLVERTEXATTRIBDIVISORPROC>(getProcAddress("glVertexAttribDivisorEXT"));
+	}
 	return shadowDrawElementsInstanced && shadowVertexAttribDivisor;
 }
 
@@ -793,7 +967,8 @@ bool loadRenderbufferFunctions()
 	renderbufferStorage = reinterpret_cast<GL::PFNGLRENDERBUFFERSTORAGEPROC>(getProcAddress("glRenderbufferStorage"));
 	framebufferRenderbuffer =
 		reinterpret_cast<GL::PFNGLFRAMEBUFFERRENDERBUFFERPROC>(getProcAddress("glFramebufferRenderbuffer"));
-	return genRenderbuffers && deleteRenderbuffers && bindRenderbuffer && renderbufferStorage && framebufferRenderbuffer;
+	return genRenderbuffers && deleteRenderbuffers && bindRenderbuffer && renderbufferStorage &&
+		   framebufferRenderbuffer;
 }
 
 GL::PFNGLSTENCILOPSEPARATEPROC stencilOpSeparate = nullptr;
@@ -867,8 +1042,9 @@ std::shared_ptr<ShadowGeometry> buildShadowGeometry(const MeshData& data)
 	for (std::size_t i = 0; i < data.vertices.size(); ++i) {
 		const Vertex& vertex = data.vertices[i];
 		// Fold -0.0 into +0.0 so mirrored face constructions weld too.
-		const float xyz[3] = {vertex.x == 0.0f ? 0.0f : vertex.x, vertex.y == 0.0f ? 0.0f : vertex.y,
-							  vertex.z == 0.0f ? 0.0f : vertex.z};
+		const float xyz[3] = {
+			vertex.x == 0.0f ? 0.0f : vertex.x, vertex.y == 0.0f ? 0.0f : vertex.y, vertex.z == 0.0f ? 0.0f : vertex.z
+		};
 		WeldKey key;
 		for (int axis = 0; axis < 3; ++axis) {
 			std::memcpy(&key.bits[axis], &xyz[axis], sizeof(float));
@@ -915,8 +1091,8 @@ std::shared_ptr<ShadowGeometry> buildShadowGeometry(const MeshData& data)
 		for (int corner = 0; corner < 3; ++corner) {
 			const std::uint32_t from = corners[corner];
 			const std::uint32_t to = corners[(corner + 1) % 3];
-			const std::uint64_t key = (static_cast<std::uint64_t>(std::min(from, to)) << 32) |
-				static_cast<std::uint64_t>(std::max(from, to));
+			const std::uint64_t key =
+				(static_cast<std::uint64_t>(std::min(from, to)) << 32) | static_cast<std::uint64_t>(std::max(from, to));
 			auto found = edgeIndices.find(key);
 			if (found == edgeIndices.end()) {
 				ShadowGeometry::Edge edge;
@@ -1003,10 +1179,10 @@ public:
 
 	const AABox& bounds() const override { return m_bounds; }
 	std::size_t triangleCount() const override { return static_cast<std::size_t>(indexCount / 3); }
-
 	GLuint vertexBuffer = 0;
 	GLuint indexBuffer = 0;
 	GLsizei indexCount = 0;
+	unsigned int indexType = GL_UNSIGNED_INT;
 	AABox m_bounds;
 	std::shared_ptr<ShadowGeometry> shadowGeometry;
 };
@@ -1108,6 +1284,7 @@ struct GLRenderer::SkyShader
 	GLuint cubeVertexBuffer = 0;
 	GLuint cubeIndexBuffer = 0;
 	GLsizei cubeIndexCount = 0;
+	unsigned int cubeIndexType = GL_UNSIGNED_INT;
 };
 
 struct GLRenderer::SpriteShader
@@ -1128,7 +1305,7 @@ struct GLRenderer::StencilShader
 	GLuint quadBuffer = 0;
 };
 
-GLRenderer::GLRenderer()
+GLRenderer::GLRenderer(RendererBackend backend, bool offscreen) : m_backend(backend), m_offscreen(offscreen)
 {
 	m_boundTextureIds.fill(~0u);
 	m_boundTextureTargets.fill(0);
@@ -1148,9 +1325,38 @@ bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 	// scaled blit into it invalid when sample counts differ.
 	samples = 0;
 	std::string error;
-	if (!m_context.create(nativeParent, width, height, samples, error)) {
+	const GLContextApi requested = m_backend == RendererBackend::GLES ? GLContextApi::GLES3 : GLContextApi::Desktop;
+	if (!m_context.create(nativeParent, width, height, samples, error, requested, m_offscreen)) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL renderer: %s", error.c_str());
+		shutdown();
 		return false;
+	}
+	switch (m_context.api()) {
+	case GLContextApi::GLES3:
+		m_dialect = ShaderDialect::GLES3;
+		break;
+	case GLContextApi::GLES2:
+		m_dialect = ShaderDialect::GLES2;
+		break;
+	case GLContextApi::Desktop:
+		m_dialect = ShaderDialect::Desktop;
+		break;
+	}
+	if (m_dialect == ShaderDialect::GLES2) {
+		m_depthBlur = false;
+	}
+	if (m_context.surfaceless() && (m_toneMapping || m_depthBlur)) {
+		StandardOut::singleton()->print(
+			MESSAGE_WARNING, "OpenGL renderer: post effects unavailable on surfaceless context"
+		);
+		m_toneMapping = false;
+		m_depthBlur = false;
+	}
+	const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+	m_uintIndices = m_dialect != ShaderDialect::GLES2 ||
+					(extensions && std::strstr(extensions, "OES_element_index_uint") != nullptr);
+	if (m_dialect == ShaderDialect::GLES2 && !m_uintIndices) {
+		StandardOut::singleton()->print(MESSAGE_INFO, "OpenGL ES 2: 16-bit mesh indices, no shadow maps");
 	}
 
 	m_context.makeCurrent();
@@ -1160,12 +1366,16 @@ bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 	m_stencilBits = std::max(0, static_cast<int>(stencilBits));
 
 	createShaders();
-	if (!m_meshShader || !m_skyShader || !m_spriteShader || !m_meshShader->program || !m_skyShader->program || !m_spriteShader->program) {
+	if (!m_meshShader || !m_skyShader || !m_spriteShader || !m_meshShader->program || !m_skyShader->program ||
+		!m_spriteShader->program) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL renderer: could not create shaders");
 		shutdown();
 		return false;
 	}
 
+	// createTexture refuses to run until initialised; the white texture
+	// below is the first texture this renderer creates.
+	m_initialised = true;
 	// A 1x1 white texture used for untextured rectangles and lines.
 	{
 		TextureDesc desc;
@@ -1195,7 +1405,9 @@ bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 	m_viewportWidth = width;
 	m_viewportHeight = height;
 	invalidateStateCache();
-	m_initialised = true;
+	if (m_toneMapping || m_depthBlur) {
+		ensurePostShader();
+	}
 	createSceneFramebuffer();
 	StandardOut::singleton()->print(MESSAGE_INFO, "OpenGL renderer: %s", backendName().c_str());
 	return true;
@@ -1221,6 +1433,7 @@ void GLRenderer::shutdown()
 	m_starsMesh.reset();
 
 	destroyShaders();
+	destroyPostShader();
 	destroySceneFramebuffer();
 
 	m_whiteTextureRef.reset();
@@ -1238,7 +1451,7 @@ void GLRenderer::createShaders()
 
 	m_meshShader = std::make_unique<MeshShader>();
 	const char* meshAttributes[] = {"a_position", "a_normal", "a_uv", "a_color"};
-	m_meshShader->program = linkProgram(meshVertexShader, meshFragmentShader, meshAttributes, 4, error);
+	m_meshShader->program = linkProgram(meshVertexShader, meshFragmentShader, meshAttributes, 4, error, m_dialect);
 	if (!m_meshShader->program) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL mesh shader: %s", error.c_str());
 		return;
@@ -1291,10 +1504,8 @@ void GLRenderer::createShaders()
 			uniform(m_meshShader->program, ("u_localShadowTintDepth" + suffix).c_str());
 		m_meshShader->localShadowTintEnabled[slot] =
 			uniform(m_meshShader->program, ("u_localShadowTintEnabled" + suffix).c_str());
-		m_meshShader->localCubeDepthMap[slot] =
-			uniform(m_meshShader->program, ("u_localCubeDepth" + suffix).c_str());
-		m_meshShader->localCubeColorMap[slot] =
-			uniform(m_meshShader->program, ("u_localCubeColor" + suffix).c_str());
+		m_meshShader->localCubeDepthMap[slot] = uniform(m_meshShader->program, ("u_localCubeDepth" + suffix).c_str());
+		m_meshShader->localCubeColorMap[slot] = uniform(m_meshShader->program, ("u_localCubeColor" + suffix).c_str());
 		m_meshShader->localCubeTintDepthMap[slot] =
 			uniform(m_meshShader->program, ("u_localCubeTintDepth" + suffix).c_str());
 	}
@@ -1307,7 +1518,7 @@ void GLRenderer::createShaders()
 
 	m_skyShader = std::make_unique<SkyShader>();
 	const char* skyAttributes[] = {"a_position"};
-	m_skyShader->program = linkProgram(skyVertexShader, skyFragmentShader, skyAttributes, 1, error);
+	m_skyShader->program = linkProgram(skyVertexShader, skyFragmentShader, skyAttributes, 1, error, m_dialect);
 	if (!m_skyShader->program) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL sky shader: %s", error.c_str());
 		return;
@@ -1321,8 +1532,14 @@ void GLRenderer::createShaders()
 	{
 		MeshData cube;
 		const float positions[8][3] = {
-			{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1},
-			{-1, -1, 1},  {1, -1, 1},  {1, 1, 1},  {-1, 1, 1},
+			{-1, -1, -1},
+			{1, -1, -1},
+			{1, 1, -1},
+			{-1, 1, -1},
+			{-1, -1, 1},
+			{1, -1, 1},
+			{1, 1, 1},
+			{-1, 1, 1},
 		};
 		for (const auto& position : positions) {
 			Vertex vertex;
@@ -1332,23 +1549,45 @@ void GLRenderer::createShaders()
 			cube.vertices.push_back(vertex);
 		}
 		const std::uint32_t indices[36] = {
-			0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
-			3, 2, 6, 3, 6, 7, 1, 5, 6, 1, 6, 2, 0, 3, 7, 0, 7, 4,
+			0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 3, 2, 6, 3, 6, 7, 1, 5, 6, 1, 6, 2, 0, 3, 7, 0, 7, 4,
 		};
 		cube.indices.assign(indices, indices + 36);
 
 		glGenBuffers(1, &m_skyShader->cubeVertexBuffer);
 		glBindBuffer(GL_ARRAY_BUFFER, m_skyShader->cubeVertexBuffer);
-		glBufferData(GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(cube.vertices.size() * sizeof(Vertex)), cube.vertices.data(), GL_STATIC_DRAW);
+		glBufferData(
+			GL_ARRAY_BUFFER,
+			static_cast<std::ptrdiff_t>(cube.vertices.size() * sizeof(Vertex)),
+			cube.vertices.data(),
+			GL_STATIC_DRAW
+		);
 		glGenBuffers(1, &m_skyShader->cubeIndexBuffer);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_skyShader->cubeIndexBuffer);
-		glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(cube.indices.size() * sizeof(std::uint32_t)), cube.indices.data(), GL_STATIC_DRAW);
+		if (!m_uintIndices) {
+			std::vector<std::uint16_t> narrow(cube.indices.begin(), cube.indices.end());
+			glBufferData(
+				GL_ELEMENT_ARRAY_BUFFER,
+				static_cast<std::ptrdiff_t>(narrow.size() * sizeof(std::uint16_t)),
+				narrow.data(),
+				GL_STATIC_DRAW
+			);
+			m_skyShader->cubeIndexType = GL_UNSIGNED_SHORT;
+		}
+		else {
+			glBufferData(
+				GL_ELEMENT_ARRAY_BUFFER,
+				static_cast<std::ptrdiff_t>(cube.indices.size() * sizeof(std::uint32_t)),
+				cube.indices.data(),
+				GL_STATIC_DRAW
+			);
+		}
 		m_skyShader->cubeIndexCount = static_cast<GLsizei>(cube.indices.size());
 	}
 
 	m_spriteShader = std::make_unique<SpriteShader>();
 	const char* spriteAttributes[] = {"a_position", "a_uv", "a_color"};
-	m_spriteShader->program = linkProgram(spriteVertexShader, spriteFragmentShader, spriteAttributes, 3, error);
+	m_spriteShader->program =
+		linkProgram(spriteVertexShader, spriteFragmentShader, spriteAttributes, 3, error, m_dialect);
 	if (!m_spriteShader->program) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL sprite shader: %s", error.c_str());
 		return;
@@ -1361,14 +1600,14 @@ void GLRenderer::createShaders()
 	m_stencilShader = std::make_unique<StencilShader>();
 	const char* stencilAttributes[] = {"a_position"};
 	m_stencilShader->volumeProgram =
-		linkProgram(stencilVolumeVertexShader, shadowFragmentShader, stencilAttributes, 1, error);
+		linkProgram(stencilVolumeVertexShader, shadowFragmentShader, stencilAttributes, 1, error, m_dialect);
 	if (!m_stencilShader->volumeProgram) {
 		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL stencil volume shader: %s", error.c_str());
 	}
 	m_stencilShader->volumeViewProjection =
 		m_stencilShader->volumeProgram ? uniform(m_stencilShader->volumeProgram, "u_viewProjection") : -1;
 	m_stencilShader->modulateProgram =
-		linkProgram(stencilQuadVertexShader, stencilModulateFragmentShader, stencilAttributes, 1, error);
+		linkProgram(stencilQuadVertexShader, stencilModulateFragmentShader, stencilAttributes, 1, error, m_dialect);
 	if (!m_stencilShader->modulateProgram) {
 		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL stencil modulation shader: %s", error.c_str());
 	}
@@ -1376,8 +1615,9 @@ void GLRenderer::createShaders()
 		m_stencilShader->modulateProgram ? uniform(m_stencilShader->modulateProgram, "u_shadowColor") : -1;
 	glGenBuffers(1, &m_stencilShader->volumeBuffer);
 	glGenBuffers(1, &m_stencilShader->quadBuffer);
-	const Vec3 quad[4] = {Vec3(-1.0f, -1.0f, 0.0f), Vec3(1.0f, -1.0f, 0.0f),
-						  Vec3(-1.0f, 1.0f, 0.0f), Vec3(1.0f, 1.0f, 0.0f)};
+	const Vec3 quad[4] = {
+		Vec3(-1.0f, -1.0f, 0.0f), Vec3(1.0f, -1.0f, 0.0f), Vec3(-1.0f, 1.0f, 0.0f), Vec3(1.0f, 1.0f, 0.0f)
+	};
 	glBindBuffer(GL_ARRAY_BUFFER, m_stencilShader->quadBuffer);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
 
@@ -1448,11 +1688,17 @@ bool GLRenderer::createShadows()
 	if (!loadShadowFunctions()) {
 		return false;
 	}
+	if (m_dialect == ShaderDialect::GLES2) {
+		// GLES2 has no portable depth-compare sampler or depth texture;
+		// stencil shadows still work through their separate programs.
+		StandardOut::singleton()->print(MESSAGE_INFO, "OpenGL ES 2: shadow maps unavailable");
+		return false;
+	}
 
 	std::string error;
 	const char* attributes[] = {"a_position"};
 	m_shadowShader = std::make_unique<ShadowShader>();
-	m_shadowShader->program = linkProgram(shadowVertexShader, shadowFragmentShader, attributes, 1, error);
+	m_shadowShader->program = linkProgram(shadowVertexShader, shadowFragmentShader, attributes, 1, error, m_dialect);
 	if (!m_shadowShader->program) {
 		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL shadow shader: %s", error.c_str());
 		m_shadowShader.reset();
@@ -1461,11 +1707,10 @@ bool GLRenderer::createShadows()
 	m_shadowShader->model = uniform(m_shadowShader->program, "u_model");
 	m_shadowShader->lightViewProjection = uniform(m_shadowShader->program, "u_lightViewProjection");
 	m_shadowShader->programTinted =
-		linkProgram(shadowVertexShader, tintedShadowFragmentShader, attributes, 1, error);
+		linkProgram(shadowVertexShader, tintedShadowFragmentShader, attributes, 1, error, m_dialect);
 	if (m_shadowShader->programTinted) {
 		m_shadowShader->modelTinted = uniform(m_shadowShader->programTinted, "u_model");
-		m_shadowShader->lightViewProjectionTinted =
-			uniform(m_shadowShader->programTinted, "u_lightViewProjection");
+		m_shadowShader->lightViewProjectionTinted = uniform(m_shadowShader->programTinted, "u_lightViewProjection");
 		m_shadowShader->shadowTint = uniform(m_shadowShader->programTinted, "u_shadowTint");
 	}
 
@@ -1476,8 +1721,15 @@ bool GLRenderer::createShadows()
 	glGenTextures(1, &m_shadowMap.texture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture);
 	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size * columns, size * rows, 0, GL_DEPTH_COMPONENT,
-		GL_UNSIGNED_INT, nullptr
+		GL_TEXTURE_2D,
+		0,
+		GL_DEPTH_COMPONENT16,
+		size * columns,
+		size * rows,
+		0,
+		GL_DEPTH_COMPONENT,
+		GL_UNSIGNED_INT,
+		nullptr
 	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1490,9 +1742,7 @@ bool GLRenderer::createShadows()
 	// multiply their rgb into it so receivers can tint transmitted sunlight.
 	glGenTextures(1, &m_shadowMap.colorTexture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.colorTexture);
-	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_RGBA8, size * columns, size * rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr
-	);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size * columns, size * rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1502,8 +1752,8 @@ bool GLRenderer::createShadows()
 	shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.framebuffer);
 	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_shadowMap.texture, 0);
 	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_shadowMap.colorTexture, 0);
-	glDrawBuffer(GL_COLOR_ATTACHMENT0);
-	glReadBuffer(GL_NONE);
+	setDrawBuffer(GL_COLOR_ATTACHMENT0);
+	setReadBuffer(GL_NONE);
 	bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 	shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -1525,8 +1775,15 @@ bool GLRenderer::createShadows()
 	glGenTextures(1, &m_shadowMap.tintDepthTexture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.tintDepthTexture);
 	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size * columns, size * rows, 0, GL_DEPTH_COMPONENT,
-		GL_UNSIGNED_INT, nullptr
+		GL_TEXTURE_2D,
+		0,
+		GL_DEPTH_COMPONENT16,
+		size * columns,
+		size * rows,
+		0,
+		GL_DEPTH_COMPONENT,
+		GL_UNSIGNED_INT,
+		nullptr
 	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1534,11 +1791,9 @@ bool GLRenderer::createShadows()
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	shadowGenFramebuffers(1, &m_shadowMap.tintDepthFramebuffer);
 	shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.tintDepthFramebuffer);
-	shadowFramebufferTexture2D(
-		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_shadowMap.tintDepthTexture, 0
-	);
-	glDrawBuffer(GL_NONE);
-	glReadBuffer(GL_NONE);
+	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_shadowMap.tintDepthTexture, 0);
+	setDrawBuffer(GL_NONE);
+	setReadBuffer(GL_NONE);
 	if (shadowCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
 		shadowDeleteFramebuffers(1, &m_shadowMap.tintDepthFramebuffer);
 		m_shadowMap.tintDepthFramebuffer = 0;
@@ -1552,7 +1807,7 @@ bool GLRenderer::createShadows()
 	// Point-light cube depth program. Optional: without it point lights
 	// simply cast no shadow maps (spot/surface still can).
 	m_shadowShader->programCubeDepth =
-		linkProgram(cubeShadowVertexShader, cubeDepthFragmentShader, attributes, 1, error);
+		linkProgram(cubeShadowVertexShader, cubeDepthFragmentShader, attributes, 1, error, m_dialect);
 	if (m_shadowShader->programCubeDepth) {
 		m_shadowShader->modelCubeDepth = uniform(m_shadowShader->programCubeDepth, "u_model");
 		m_shadowShader->lightViewProjectionCubeDepth =
@@ -1561,23 +1816,27 @@ bool GLRenderer::createShadows()
 		m_shadowShader->rangeCubeDepth = uniform(m_shadowShader->programCubeDepth, "u_range");
 	}
 	else {
-		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL point-light cube shadow shader unavailable: %s", error.c_str());
+		StandardOut::singleton()->print(
+			MESSAGE_WARNING, "OpenGL point-light cube shadow shader unavailable: %s", error.c_str()
+		);
 	}
 
 	if (loadInstancingFunctions()) {
 		const char* instancedAttributes[] = {"a_position", "a_iModel0", "a_iModel1", "a_iModel2", "a_iModel3"};
-		m_shadowShader->programInstanced = linkProgram(shadowInstancedVertexShader, shadowFragmentShader, instancedAttributes, 5, error);
+		m_shadowShader->programInstanced =
+			linkProgram(shadowInstancedVertexShader, shadowFragmentShader, instancedAttributes, 5, error, m_dialect);
 		if (m_shadowShader->programInstanced) {
-			m_shadowShader->lightViewProjectionInstanced = uniform(m_shadowShader->programInstanced, "u_lightViewProjection");
+			m_shadowShader->lightViewProjectionInstanced =
+				uniform(m_shadowShader->programInstanced, "u_lightViewProjection");
 			glGenBuffers(1, &m_shadowShader->instanceBuffer);
 		}
-		m_shadowShader->programTintedInstanced =
-			linkProgram(shadowInstancedVertexShader, tintedShadowFragmentShader, instancedAttributes, 5, error);
+		m_shadowShader->programTintedInstanced = linkProgram(
+			shadowInstancedVertexShader, tintedShadowFragmentShader, instancedAttributes, 5, error, m_dialect
+		);
 		if (m_shadowShader->programTintedInstanced) {
 			m_shadowShader->lightViewProjectionTintedInstanced =
 				uniform(m_shadowShader->programTintedInstanced, "u_lightViewProjection");
-			m_shadowShader->shadowTintInstanced =
-				uniform(m_shadowShader->programTintedInstanced, "u_shadowTint");
+			m_shadowShader->shadowTintInstanced = uniform(m_shadowShader->programTintedInstanced, "u_shadowTint");
 		}
 	}
 	return true;
@@ -1697,8 +1956,15 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 			glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
 			for (int face = 0; face < 6; ++face) {
 				glTexImage2D(
-					GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA8, size, size, 0, GL_RGBA,
-					GL_UNSIGNED_BYTE, nullptr
+					GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
+					0,
+					GL_RGBA8,
+					size,
+					size,
+					0,
+					GL_RGBA,
+					GL_UNSIGNED_BYTE,
+					nullptr
 				);
 			}
 			glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -1712,24 +1978,24 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		makeCubeTexture(map.cubeColorTexture);
 		makeCubeTexture(map.cubeTintDepthTexture);
 
-		const auto makeCubeFramebuffer = [&](unsigned int& framebuffer, unsigned int& renderbuffer,
-											 unsigned int texture) {
-			shadowGenFramebuffers(1, &framebuffer);
-			genRenderbuffers(1, &renderbuffer);
-			shadowBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-			bindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
-			renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, size, size);
-			framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, renderbuffer);
-			shadowFramebufferTexture2D(
-				GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X, texture, 0
-			);
-			glDrawBuffer(GL_COLOR_ATTACHMENT0);
-			glReadBuffer(GL_NONE);
-			const bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-			shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
-			bindRenderbuffer(GL_RENDERBUFFER, 0);
-			return complete;
-		};
+		const auto makeCubeFramebuffer =
+			[&](unsigned int& framebuffer, unsigned int& renderbuffer, unsigned int texture) {
+				shadowGenFramebuffers(1, &framebuffer);
+				genRenderbuffers(1, &renderbuffer);
+				shadowBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+				bindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+				renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, size, size);
+				framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, renderbuffer);
+				shadowFramebufferTexture2D(
+					GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X, texture, 0
+				);
+				setDrawBuffer(GL_COLOR_ATTACHMENT0);
+				setReadBuffer(GL_NONE);
+				const bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+				shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+				bindRenderbuffer(GL_RENDERBUFFER, 0);
+				return complete;
+			};
 		if (!makeCubeFramebuffer(map.cubeDepthFramebuffer, map.cubeDepthRenderbuffer, map.cubeDepthTexture) ||
 			!makeCubeFramebuffer(map.cubeColorFramebuffer, map.cubeColorRenderbuffer, map.cubeColorTexture) ||
 			!makeCubeFramebuffer(
@@ -1742,7 +2008,9 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 	else {
 		glGenTextures(1, &map.texture);
 		glBindTexture(GL_TEXTURE_2D, map.texture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr
+		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1762,8 +2030,8 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		shadowBindFramebuffer(GL_FRAMEBUFFER, map.framebuffer);
 		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, map.texture, 0);
 		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, map.colorTexture, 0);
-		glDrawBuffer(GL_COLOR_ATTACHMENT0);
-		glReadBuffer(GL_NONE);
+		setDrawBuffer(GL_COLOR_ATTACHMENT0);
+		setReadBuffer(GL_NONE);
 		const bool complete = shadowCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 		shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
 		glBindTexture(GL_TEXTURE_2D, 0);
@@ -1776,7 +2044,9 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		// it cannot be created receivers simply use ungated tints.
 		glGenTextures(1, &map.tintDepthTexture);
 		glBindTexture(GL_TEXTURE_2D, map.tintDepthTexture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr
+		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1784,8 +2054,8 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		shadowGenFramebuffers(1, &map.tintDepthFramebuffer);
 		shadowBindFramebuffer(GL_FRAMEBUFFER, map.tintDepthFramebuffer);
 		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, map.tintDepthTexture, 0);
-		glDrawBuffer(GL_NONE);
-		glReadBuffer(GL_NONE);
+		setDrawBuffer(GL_NONE);
+		setReadBuffer(GL_NONE);
 		if (shadowCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
 			shadowDeleteFramebuffers(1, &map.tintDepthFramebuffer);
 			map.tintDepthFramebuffer = 0;
@@ -1812,15 +2082,13 @@ void GLRenderer::renderLocalShadowPass()
 	}
 
 	const int lightCount = std::min(static_cast<int>(m_light.localLights.size()), kMaxLocalLights);
-	const auto finiteVec = [](const Vec3& v) {
-		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-	};
+	const auto finiteVec = [](const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
 	const auto lightValid = [&](const LocalLight& light) {
 		return finiteVec(light.position) && finiteVec(light.direction) && finiteVec(light.right) &&
-			finiteVec(light.up) && std::isfinite(light.color.r) && std::isfinite(light.color.g) &&
-			std::isfinite(light.color.b) && std::isfinite(light.brightness) && std::isfinite(light.range) &&
-			std::isfinite(light.angleDegrees) && light.range > 0.0f && light.brightness > 0.0f &&
-			light.color.r + light.color.g + light.color.b > 0.0f;
+			   finiteVec(light.up) && std::isfinite(light.color.r) && std::isfinite(light.color.g) &&
+			   std::isfinite(light.color.b) && std::isfinite(light.brightness) && std::isfinite(light.range) &&
+			   std::isfinite(light.angleDegrees) && light.range > 0.0f && light.brightness > 0.0f &&
+			   light.color.r + light.color.g + light.color.b > 0.0f;
 	};
 
 	// Nearest shadow-casting lights to the camera win the four slots; any
@@ -1883,41 +2151,37 @@ void GLRenderer::renderLocalShadowPass()
 	// Non-instanced caster draws for one value of the light view-projection;
 	// local shadow maps are small and capped at four lights, so the sun
 	// pass's instancing would not pay off here.
-	const auto drawDepthCasters = [&](bool colored, const Mat4& viewProjection, bool cube,
-									  const Vec3& lightPosition, float range) {
-		const GLuint program = cube ? m_shadowShader->programCubeDepth : m_shadowShader->program;
-		if (!program) {
-			return;
-		}
-		useProgramCached(program);
-		if (cube) {
-			glUniformMatrix4fv(m_shadowShader->modelCubeDepth, 1, GL_FALSE, Mat4::identity().m);
-			glUniformMatrix4fv(
-				m_shadowShader->lightViewProjectionCubeDepth, 1, GL_FALSE, viewProjection.m
-			);
-			glUniform3f(
-				m_shadowShader->lightPositionCubeDepth, lightPosition.x, lightPosition.y, lightPosition.z
-			);
-			glUniform1f(m_shadowShader->rangeCubeDepth, range);
-		}
-		else {
-			glUniformMatrix4fv(m_shadowShader->lightViewProjection, 1, GL_FALSE, viewProjection.m);
-		}
-		for (const LocalCaster& caster : casters) {
-			if (caster.colored != colored || !inRange(caster, lightPosition, range)) {
-				continue;
+	const auto drawDepthCasters =
+		[&](bool colored, const Mat4& viewProjection, bool cube, const Vec3& lightPosition, float range) {
+			const GLuint program = cube ? m_shadowShader->programCubeDepth : m_shadowShader->program;
+			if (!program) {
+				return;
 			}
-			if (!cube) {
-				glUniformMatrix4fv(m_shadowShader->model, 1, GL_FALSE, caster.mesh->transform.m);
+			useProgramCached(program);
+			if (cube) {
+				glUniformMatrix4fv(m_shadowShader->modelCubeDepth, 1, GL_FALSE, Mat4::identity().m);
+				glUniformMatrix4fv(m_shadowShader->lightViewProjectionCubeDepth, 1, GL_FALSE, viewProjection.m);
+				glUniform3f(m_shadowShader->lightPositionCubeDepth, lightPosition.x, lightPosition.y, lightPosition.z);
+				glUniform1f(m_shadowShader->rangeCubeDepth, range);
 			}
 			else {
-				glUniformMatrix4fv(m_shadowShader->modelCubeDepth, 1, GL_FALSE, caster.mesh->transform.m);
+				glUniformMatrix4fv(m_shadowShader->lightViewProjection, 1, GL_FALSE, viewProjection.m);
 			}
-			setupAttribs(AttribLayout::Shadow, caster.glMesh->vertexBuffer);
-			setElementBuffer(caster.glMesh->indexBuffer);
-			glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, GL_UNSIGNED_INT, nullptr);
-		}
-	};
+			for (const LocalCaster& caster : casters) {
+				if (caster.colored != colored || !inRange(caster, lightPosition, range)) {
+					continue;
+				}
+				if (!cube) {
+					glUniformMatrix4fv(m_shadowShader->model, 1, GL_FALSE, caster.mesh->transform.m);
+				}
+				else {
+					glUniformMatrix4fv(m_shadowShader->modelCubeDepth, 1, GL_FALSE, caster.mesh->transform.m);
+				}
+				setupAttribs(AttribLayout::Shadow, caster.glMesh->vertexBuffer);
+				setElementBuffer(caster.glMesh->indexBuffer);
+				glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, caster.glMesh->indexType, nullptr);
+			}
+		};
 	const auto drawTintCasters = [&](const Mat4& viewProjection, const Vec3& lightPosition, float range) {
 		if (!m_shadowShader->programTinted) {
 			return;
@@ -1933,7 +2197,7 @@ void GLRenderer::renderLocalShadowPass()
 			glUniform4f(m_shadowShader->shadowTint, tint.r, tint.g, tint.b, 1.0f);
 			setupAttribs(AttribLayout::Shadow, caster.glMesh->vertexBuffer);
 			setElementBuffer(caster.glMesh->indexBuffer);
-			glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, GL_UNSIGNED_INT, nullptr);
+			glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, caster.glMesh->indexType, nullptr);
 		}
 	};
 
@@ -1972,9 +2236,7 @@ void GLRenderer::renderLocalShadowPass()
 			const Mat4 projection = Mat4::perspective(pi * 0.5f, 1.0f, nearPlane, std::max(light.range, 0.1f));
 			bool rendered = true;
 			for (int face = 0; face < 6 && rendered; ++face) {
-				const Mat4 view = Mat4::lookAt(
-					light.position, light.position + cubeForward[face], cubeUp[face]
-				);
+				const Mat4 view = Mat4::lookAt(light.position, light.position + cubeForward[face], cubeUp[face]);
 				const Mat4 viewProjection = projection * view;
 				const GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + face;
 
@@ -1983,7 +2245,7 @@ void GLRenderer::renderLocalShadowPass()
 				shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, map.cubeDepthTexture, 0);
 				glViewport(0, 0, cubeSize, cubeSize);
 				glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-				glClearDepth(1.0f);
+				clearDepth(1.0f);
 				// Depth clears honour the depth mask, which the previous
 				// slot's tint pass left off: enable writes before clearing
 				// or the fresh depth buffer stays at 0 and culls everything.
@@ -1995,11 +2257,9 @@ void GLRenderer::renderLocalShadowPass()
 
 				// Nearest translucent caster distance (tint gating).
 				shadowBindFramebuffer(GL_FRAMEBUFFER, map.cubeTintDepthFramebuffer);
-				shadowFramebufferTexture2D(
-					GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, map.cubeTintDepthTexture, 0
-				);
+				shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, map.cubeTintDepthTexture, 0);
 				glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-				glClearDepth(1.0f);
+				clearDepth(1.0f);
 				setDepthWrite(true);
 				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 				setPolygonOffset(0.0f, 0.0f);
@@ -2051,14 +2311,14 @@ void GLRenderer::renderLocalShadowPass()
 			glViewport(0, 0, size, size);
 			shadowBindFramebuffer(GL_FRAMEBUFFER, map.framebuffer);
 			glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-			glClearDepth(1.0f);
+			clearDepth(1.0f);
 			setDepthWrite(true);
 			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 			if (map.tintDepthFramebuffer) {
 				shadowBindFramebuffer(GL_FRAMEBUFFER, map.tintDepthFramebuffer);
-				glClearDepth(1.0f);
+				clearDepth(1.0f);
 				setDepthWrite(true);
 				glClear(GL_DEPTH_BUFFER_BIT);
 				glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -2121,6 +2381,7 @@ void GLRenderer::createSceneFramebuffer()
 	destroySceneFramebuffer();
 	m_renderWidth = m_viewportWidth;
 	m_renderHeight = m_viewportHeight;
+	const bool postActive = m_toneMapping || m_depthBlur;
 
 	// Cap internal scene pixels: fragment cost scales with window area and
 	// integrated GPUs cannot hold 60fps at large windows. The 2D pass still
@@ -2134,8 +2395,13 @@ void GLRenderer::createSceneFramebuffer()
 	else if (windowPixels > maxPixels) {
 		scale = std::sqrt(maxPixels / windowPixels);
 	}
-	if (scale >= 0.999 || scale <= 0.0 || !shadowGenFramebuffers || !loadBlitFunction()) {
+	if (!postActive && !m_context.surfaceless() &&
+		(scale >= 0.999 || scale <= 0.0 || !shadowGenFramebuffers || !loadBlitFunction())) {
 		// Rendering straight to the default framebuffer.
+		m_sceneHasStencil = m_stencilBits > 0;
+		return;
+	}
+	if (!shadowGenFramebuffers) {
 		m_sceneHasStencil = m_stencilBits > 0;
 		return;
 	}
@@ -2153,11 +2419,22 @@ void GLRenderer::createSceneFramebuffer()
 	// The scaled scene needs its own stencil buffer when shadow volumes are
 	// selected; the default framebuffer already has one from GLContext.
 	bool useDepthStencilTexture = false;
-	if (m_stencilBits > 0 && loadRenderbufferFunctions()) {
+	const bool needDepthTexture = postActive && m_depthBlur && m_dialect != ShaderDialect::GLES2;
+	if (m_stencilBits > 0 && loadRenderbufferFunctions() && !needDepthTexture) {
 		genRenderbuffers(1, &m_sceneDepthStencilBuffer);
 		bindRenderbuffer(GL_RENDERBUFFER, m_sceneDepthStencilBuffer);
 		renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_renderWidth, m_renderHeight);
 		bindRenderbuffer(GL_RENDERBUFFER, 0);
+		m_sceneDepthBufferIsStencil = true;
+	}
+	else if (m_dialect == ShaderDialect::GLES2 && loadRenderbufferFunctions()) {
+		// GLES2 has no portable depth textures: a depth renderbuffer keeps
+		// the FBO complete and depth blur stays disabled on this dialect.
+		genRenderbuffers(1, &m_sceneDepthStencilBuffer);
+		bindRenderbuffer(GL_RENDERBUFFER, m_sceneDepthStencilBuffer);
+		renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, m_renderWidth, m_renderHeight);
+		bindRenderbuffer(GL_RENDERBUFFER, 0);
+		m_sceneDepthBufferIsStencil = false;
 	}
 	else {
 		glGenTextures(1, &m_sceneDepthTexture);
@@ -2167,14 +2444,28 @@ void GLRenderer::createSceneFramebuffer()
 			// gives the scaled FBO a stencil buffer for shadow volumes.
 			useDepthStencilTexture = true;
 			glTexImage2D(
-				GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, m_renderWidth, m_renderHeight, 0, GL_DEPTH_STENCIL,
-				GL_UNSIGNED_INT_24_8, nullptr
+				GL_TEXTURE_2D,
+				0,
+				GL_DEPTH24_STENCIL8,
+				m_renderWidth,
+				m_renderHeight,
+				0,
+				GL_DEPTH_STENCIL,
+				GL_UNSIGNED_INT_24_8,
+				nullptr
 			);
 		}
 		else {
 			glTexImage2D(
-				GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_renderWidth, m_renderHeight, 0, GL_DEPTH_COMPONENT,
-				GL_UNSIGNED_INT, nullptr
+				GL_TEXTURE_2D,
+				0,
+				GL_DEPTH_COMPONENT24,
+				m_renderWidth,
+				m_renderHeight,
+				0,
+				GL_DEPTH_COMPONENT,
+				GL_UNSIGNED_INT,
+				nullptr
 			);
 		}
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -2188,13 +2479,14 @@ void GLRenderer::createSceneFramebuffer()
 	shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_sceneColorTexture, 0);
 	if (m_sceneDepthStencilBuffer) {
 		framebufferRenderbuffer(
-			GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_sceneDepthStencilBuffer
+			GL_FRAMEBUFFER,
+			m_sceneDepthBufferIsStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+			GL_RENDERBUFFER,
+			m_sceneDepthStencilBuffer
 		);
 	}
 	else if (useDepthStencilTexture) {
-		shadowFramebufferTexture2D(
-			GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0
-		);
+		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0);
 	}
 	else {
 		shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_sceneDepthTexture, 0);
@@ -2217,6 +2509,7 @@ void GLRenderer::createSceneFramebuffer()
 void GLRenderer::destroySceneFramebuffer()
 {
 	m_sceneHasStencil = false;
+	m_sceneDepthBufferIsStencil = false;
 	if (m_sceneFramebuffer) {
 		shadowDeleteFramebuffers(1, &m_sceneFramebuffer);
 		m_sceneFramebuffer = 0;
@@ -2233,6 +2526,104 @@ void GLRenderer::destroySceneFramebuffer()
 		glDeleteTextures(1, &m_sceneDepthTexture);
 		m_sceneDepthTexture = 0;
 	}
+}
+
+void GLRenderer::ensurePostShader()
+{
+	if (m_postShader || !shadowGenFramebuffers) {
+		return;
+	}
+	std::string error;
+	auto shader = std::make_unique<PostShader>();
+	const char* attributes[] = {"a_position"};
+	shader->program = linkProgram(postVertexShader, postFragmentShader, attributes, 1, error, m_dialect);
+	if (!shader->program) {
+		StandardOut::singleton()->print(MESSAGE_WARNING, "OpenGL post shader: %s", error.c_str());
+		return;
+	}
+	shader->scene = uniform(shader->program, "u_scene");
+	shader->depth = uniform(shader->program, "u_depth");
+	shader->texelSize = uniform(shader->program, "u_texelSize");
+	shader->blurAmount = uniform(shader->program, "u_blurAmount");
+	shader->toneMapEnabled = uniform(shader->program, "u_toneMapEnabled");
+	shader->blurEnabled = uniform(shader->program, "u_blurEnabled");
+	const float quad[8] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+	glGenBuffers(1, &shader->quadBuffer);
+	glBindBuffer(GL_ARRAY_BUFFER, shader->quadBuffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+	m_postShader = std::move(shader);
+	invalidateStateCache();
+}
+
+void GLRenderer::destroyPostShader()
+{
+	if (!m_postShader) {
+		return;
+	}
+	if (m_postShader->program) {
+		glDeleteProgram(m_postShader->program);
+	}
+	if (m_postShader->quadBuffer) {
+		glDeleteBuffers(1, &m_postShader->quadBuffer);
+	}
+	m_postShader.reset();
+	invalidateStateCache();
+}
+
+void GLRenderer::renderPostEffects()
+{
+	if (!m_postShader || !m_postShader->program || !m_sceneColorTexture) {
+		return;
+	}
+	PostShader& post = *m_postShader;
+	shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glViewport(0, 0, m_viewportWidth, m_viewportHeight);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	glDisable(GL_CULL_FACE);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	invalidateStateCache();
+
+	useProgramCached(post.program);
+	glUniform1i(post.scene, 0);
+	glUniform1i(post.depth, 1);
+	glUniform2f(
+		post.texelSize,
+		1.0f / static_cast<float>(std::max(1, m_renderWidth)),
+		1.0f / static_cast<float>(std::max(1, m_renderHeight))
+	);
+	glUniform1f(post.blurAmount, 1.0f);
+	glUniform1i(post.toneMapEnabled, m_toneMapping ? 1 : 0);
+	glUniform1i(post.blurEnabled, m_depthBlur && m_sceneDepthTexture ? 1 : 0);
+	const unsigned int white = m_whiteTextureRef ? static_cast<GLTexture*>(m_whiteTextureRef.get())->id : 0;
+	bindTextureCached(0, GL_TEXTURE_2D, m_sceneColorTexture);
+	bindTextureCached(1, GL_TEXTURE_2D, m_sceneDepthTexture ? m_sceneDepthTexture : white);
+	setupAttribs(AttribLayout::Post, post.quadBuffer);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	invalidateStateCache();
+}
+
+void GLRenderer::setPostEffects(bool toneMapping, bool depthBlur)
+{
+	// GLES2 cannot sample depth attachments portably; tone mapping still works.
+	if (m_dialect == ShaderDialect::GLES2) {
+		depthBlur = false;
+	}
+	if (m_context.surfaceless()) {
+		toneMapping = false;
+		depthBlur = false;
+	}
+	if (m_toneMapping == toneMapping && m_depthBlur == depthBlur) {
+		return;
+	}
+	m_toneMapping = toneMapping;
+	m_depthBlur = depthBlur;
+	if (!m_initialised) {
+		return;
+	}
+	m_context.makeCurrent();
+	ensurePostShader();
+	createSceneFramebuffer();
 }
 
 int GLRenderer::width() const
@@ -2264,8 +2655,14 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
 	if (desc.generateMipmaps) {
-		gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGBA8, desc.width, desc.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc.width, desc.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		if (GL::GenerateMipmap) {
+			GL::GenerateMipmap(GL_TEXTURE_2D);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		}
+		else {
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		}
 	}
 	else {
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc.width, desc.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
@@ -2319,7 +2716,14 @@ TextureRef GLRenderer::createTextureCube(const TextureDesc faces[6])
 	for (int face = 0; face < 6; ++face) {
 		std::vector<unsigned char> pixels = convertToRGBA(faces[face]);
 		glTexImage2D(
-			targets[face], 0, GL_RGBA8, faces[face].width, faces[face].height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+			targets[face],
+			0,
+			GL_RGBA8,
+			faces[face].width,
+			faces[face].height,
+			0,
+			GL_RGBA,
+			GL_UNSIGNED_BYTE,
 			pixels.data()
 		);
 	}
@@ -2372,16 +2776,49 @@ MeshRef GLRenderer::createMeshInternal(const MeshData& data, bool persistent)
 	glGenBuffers(1, &mesh->vertexBuffer);
 	glBindBuffer(GL_ARRAY_BUFFER, mesh->vertexBuffer);
 	glBufferData(
-		GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(data.vertices.size() * sizeof(Vertex)), data.vertices.data(),
+		GL_ARRAY_BUFFER,
+		static_cast<std::ptrdiff_t>(data.vertices.size() * sizeof(Vertex)),
+		data.vertices.data(),
 		GL_STATIC_DRAW
 	);
 
 	glGenBuffers(1, &mesh->indexBuffer);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->indexBuffer);
-	glBufferData(
-		GL_ELEMENT_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(data.indices.size() * sizeof(std::uint32_t)),
-		data.indices.data(), GL_STATIC_DRAW
-	);
+	if (!m_uintIndices) {
+		std::vector<std::uint16_t> narrow;
+		narrow.reserve(data.indices.size());
+		bool fits = true;
+		for (std::uint32_t index : data.indices) {
+			if (index > 65535) {
+				fits = false;
+				break;
+			}
+			narrow.push_back(static_cast<std::uint16_t>(index));
+		}
+		if (!fits) {
+			StandardOut::singleton()->print(
+				MESSAGE_WARNING, "OpenGL ES 2: mesh needs 32-bit indices (extension unavailable)"
+			);
+			glDeleteBuffers(1, &mesh->vertexBuffer);
+			glDeleteBuffers(1, &mesh->indexBuffer);
+			return nullptr;
+		}
+		glBufferData(
+			GL_ELEMENT_ARRAY_BUFFER,
+			static_cast<std::ptrdiff_t>(narrow.size() * sizeof(std::uint16_t)),
+			narrow.data(),
+			GL_STATIC_DRAW
+		);
+		mesh->indexType = GL_UNSIGNED_SHORT;
+	}
+	else {
+		glBufferData(
+			GL_ELEMENT_ARRAY_BUFFER,
+			static_cast<std::ptrdiff_t>(data.indices.size() * sizeof(std::uint32_t)),
+			data.indices.data(),
+			GL_STATIC_DRAW
+		);
+	}
 
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -2554,9 +2991,8 @@ void GLRenderer::renderShadowPass()
 	});
 	// The sort puts every opaque caster before the tinted ones, so each pass
 	// walks only its own range instead of filtering the whole list again.
-	const auto tintedBegin = std::find_if(casters.begin(), casters.end(), [](const ShadowCaster& c) {
-		return c.colored();
-	});
+	const auto tintedBegin =
+		std::find_if(casters.begin(), casters.end(), [](const ShadowCaster& c) { return c.colored(); });
 	std::array<Mat4, 4> viewProjections;
 	std::array<float, 4> boundsMinX, boundsMaxX, boundsMinY, boundsMaxY;
 	auto buildCascade = [&](int index, float farDistance) {
@@ -2567,7 +3003,8 @@ void GLRenderer::renderShadowPass()
 		if (!m_light.shadowFrustumFit) {
 			// Legacy camera-centred square, kept so the fit can be compared directly.
 			float extent = std::clamp(
-				farDistance * 1.5f / std::min(m_camera.projection.m[0], m_camera.projection.m[5]), 4.0f,
+				farDistance * 1.5f / std::min(m_camera.projection.m[0], m_camera.projection.m[5]),
+				4.0f,
 				m_light.shadowDistance
 			);
 			Vec3 target = m_camera.position;
@@ -2644,8 +3081,10 @@ void GLRenderer::renderShadowPass()
 				maxZ = std::max(maxZ, std::min(caster.maxZ, visibleMaxZ + m_light.shadowDistance));
 			}
 
-			assert(minX <= maxX && minY <= maxY && minZ <= maxZ && std::isfinite(minX) &&
-				   std::isfinite(maxX) && std::isfinite(minY) && std::isfinite(maxY));
+			assert(
+				minX <= maxX && minY <= maxY && minZ <= maxZ && std::isfinite(minX) && std::isfinite(maxX) &&
+				std::isfinite(minY) && std::isfinite(maxY)
+			);
 			if (m_light.shadowTexelSnap) {
 				float size = static_cast<float>(m_shadowMap.size);
 				float texelX = (maxX - minX) / size;
@@ -2688,7 +3127,7 @@ void GLRenderer::renderShadowPass()
 	shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.framebuffer);
 	glEnable(GL_SCISSOR_TEST);
 	setDepthWrite(true);
-	glClearDepth(1.0);
+	clearDepth(1.0f);
 	setDepthTest(true);
 	glDepthFunc(GL_LEQUAL);
 	applyBlendMode(BlendMode::None);
@@ -2700,8 +3139,8 @@ void GLRenderer::renderShadowPass()
 	const bool instanced = m_shadowShader->programInstanced != 0;
 	const bool tintedInstanced = m_shadowShader->programTintedInstanced != 0;
 	// Skip tints entirely if the driver cannot run either tinted program.
-	const bool canDrawTinted = instanced ? (tintedInstanced || m_shadowShader->programTinted != 0)
-										 : m_shadowShader->programTinted != 0;
+	const bool canDrawTinted =
+		instanced ? (tintedInstanced || m_shadowShader->programTinted != 0) : m_shadowShader->programTinted != 0;
 	const bool hasTinted = tintedBegin != casters.end() && canDrawTinted;
 	// Draws one contiguous run of casters for a cascade. Opaque runs write
 	// depth only; tinted runs multiply their rgb into the colour attachment
@@ -2711,18 +3150,15 @@ void GLRenderer::renderShadowPass()
 	auto drawRuns = [&](bool tinted, int cascadeIndex, bool depthOnly) {
 		const auto begin = tinted ? tintedBegin : casters.begin();
 		const auto end = tinted ? casters.end() : tintedBegin;
-		const GLuint program = depthOnly
-			? (instanced ? m_shadowShader->programInstanced : m_shadowShader->program)
-			: tinted
-				? (tintedInstanced ? m_shadowShader->programTintedInstanced : m_shadowShader->programTinted)
-				: (instanced ? m_shadowShader->programInstanced : m_shadowShader->program);
-		const GLint lightVP = depthOnly
-			? (instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection)
-			: tinted
-				? (tintedInstanced ? m_shadowShader->lightViewProjectionTintedInstanced
-								   : m_shadowShader->lightViewProjectionTinted)
-				: (instanced ? m_shadowShader->lightViewProjectionInstanced
-							 : m_shadowShader->lightViewProjection);
+		const GLuint program =
+			depthOnly ? (instanced ? m_shadowShader->programInstanced : m_shadowShader->program)
+			: tinted  ? (tintedInstanced ? m_shadowShader->programTintedInstanced : m_shadowShader->programTinted)
+					  : (instanced ? m_shadowShader->programInstanced : m_shadowShader->program);
+		const GLint lightVP =
+			depthOnly ? (instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection)
+			: tinted  ? (tintedInstanced ? m_shadowShader->lightViewProjectionTintedInstanced
+										 : m_shadowShader->lightViewProjectionTinted)
+					 : (instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection);
 		useProgramCached(program);
 		glUniformMatrix4fv(lightVP, 1, GL_FALSE, m_cascadeViewProjections[cascadeIndex].m);
 
@@ -2748,12 +3184,17 @@ void GLRenderer::renderShadowPass()
 				glBufferData(
 					GL_ARRAY_BUFFER,
 					static_cast<std::ptrdiff_t>(m_shadowInstanceModels.size() * sizeof(Mat4)),
-					m_shadowInstanceModels.data(), GL_DYNAMIC_DRAW
+					m_shadowInstanceModels.data(),
+					GL_DYNAMIC_DRAW
 				);
 				for (int k = 0; k < 4; ++k) {
 					glEnableVertexAttribArray(1 + k);
 					glVertexAttribPointer(
-						1 + k, 4, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(Mat4)),
+						1 + k,
+						4,
+						GL_FLOAT,
+						GL_FALSE,
+						static_cast<GLsizei>(sizeof(Mat4)),
 						reinterpret_cast<void*>(static_cast<std::intptr_t>(k * 4 * sizeof(float)))
 					);
 					shadowVertexAttribDivisor(1 + k, 1);
@@ -2763,7 +3204,10 @@ void GLRenderer::renderShadowPass()
 				}
 				setElementBuffer(runMesh->indexBuffer);
 				shadowDrawElementsInstanced(
-					GL_TRIANGLES, runMesh->indexCount, GL_UNSIGNED_INT, nullptr,
+					GL_TRIANGLES,
+					runMesh->indexCount,
+					runMesh->indexType,
+					nullptr,
 					static_cast<GLsizei>(m_shadowInstanceModels.size())
 				);
 				m_shadowInstanceModels.clear();
@@ -2792,15 +3236,20 @@ void GLRenderer::renderShadowPass()
 				}
 				if (tinted && !depthOnly) {
 					glUniformMatrix4fv(m_shadowShader->modelTinted, 1, GL_FALSE, caster.mesh->transform.m);
-					glUniform4f(m_shadowShader->shadowTint, caster.shadowColor.r, caster.shadowColor.g,
-						caster.shadowColor.b, 1.0f);
+					glUniform4f(
+						m_shadowShader->shadowTint,
+						caster.shadowColor.r,
+						caster.shadowColor.g,
+						caster.shadowColor.b,
+						1.0f
+					);
 				}
 				else {
 					glUniformMatrix4fv(m_shadowShader->model, 1, GL_FALSE, caster.mesh->transform.m);
 				}
 				setupAttribs(AttribLayout::Shadow, caster.glMesh->vertexBuffer);
 				setElementBuffer(caster.glMesh->indexBuffer);
-				glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, GL_UNSIGNED_INT, nullptr);
+				glDrawElements(GL_TRIANGLES, caster.glMesh->indexCount, caster.glMesh->indexType, nullptr);
 			}
 		}
 	};
@@ -2817,7 +3266,7 @@ void GLRenderer::renderShadowPass()
 		shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.tintDepthFramebuffer);
 		glViewport(0, 0, m_shadowMap.size * m_shadowMap.columns, m_shadowMap.size * m_shadowMap.rows);
 		glScissor(0, 0, m_shadowMap.size * m_shadowMap.columns, m_shadowMap.size * m_shadowMap.rows);
-		glClearDepth(1.0);
+		clearDepth(1.0f);
 		glClear(GL_DEPTH_BUFFER_BIT);
 		shadowBindFramebuffer(GL_FRAMEBUFFER, m_shadowMap.framebuffer);
 	}
@@ -2884,8 +3333,14 @@ void GLRenderer::renderShadowPass()
 }
 
 void GLRenderer::buildStencilShadowVolume(
-	std::size_t begin, std::size_t end, const std::vector<StencilCaster>& casters, bool directional,
-	const Vec3& direction, const Vec3& lightPosition, float range, float extrusion
+	std::size_t begin,
+	std::size_t end,
+	const std::vector<StencilCaster>& casters,
+	bool directional,
+	const Vec3& direction,
+	const Vec3& lightPosition,
+	float range,
+	float extrusion
 )
 {
 	std::vector<Vec3>& volume = m_stencilVolumeVertices;
@@ -2998,8 +3453,7 @@ void GLRenderer::buildStencilShadowVolume(
 
 		// Z-fail needs the light-facing cap so volumes stay closed when the
 		// light (or the near clip plane) cuts through the caster.
-		for (std::size_t triangle = 0; triangle < triangleCount && volume.size() + 3 <= maxVolumeVertices;
-			 ++triangle) {
+		for (std::size_t triangle = 0; triangle < triangleCount && volume.size() + 3 <= maxVolumeVertices; ++triangle) {
 			if (!facing[triangle]) {
 				continue;
 			}
@@ -3059,8 +3513,7 @@ void GLRenderer::countStencilVolume(const std::vector<Vec3>& volume, bool twoSid
 	glUniformMatrix4fv(m_stencilShader->volumeViewProjection, 1, GL_FALSE, m_viewProjection.m);
 	setArrayBuffer(m_stencilShader->volumeBuffer);
 	glBufferData(
-		GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(volume.size() * sizeof(Vec3)), volume.data(),
-		GL_DYNAMIC_DRAW
+		GL_ARRAY_BUFFER, static_cast<std::ptrdiff_t>(volume.size() * sizeof(Vec3)), volume.data(), GL_DYNAMIC_DRAW
 	);
 	setupAttribs(AttribLayout::Position, m_stencilShader->volumeBuffer);
 	setElementBuffer(0);
@@ -3091,8 +3544,7 @@ void GLRenderer::countStencilVolume(const std::vector<Vec3>& volume, bool twoSid
 void GLRenderer::renderStencilShadows()
 {
 	const bool hasStencilTarget = m_sceneFramebuffer ? m_sceneHasStencil : m_stencilBits > 0;
-	if (!m_stencilShader || !m_stencilShader->volumeProgram || !m_stencilShader->modulateProgram ||
-		!hasStencilTarget) {
+	if (!m_stencilShader || !m_stencilShader->volumeProgram || !m_stencilShader->modulateProgram || !hasStencilTarget) {
 		return;
 	}
 
@@ -3164,8 +3616,7 @@ void GLRenderer::renderStencilShadows()
 			continue;
 		}
 		// Key 0 is the ordinary grey group; it keeps its original look.
-		groups.push_back(caster.tintKey == 0 ? Color4(0.0f, 0.0f, 0.0f, 0.0f)
-											: caster.mesh->material.shadowColor);
+		groups.push_back(caster.tintKey == 0 ? Color4(0.0f, 0.0f, 0.0f, 0.0f) : caster.mesh->material.shadowColor);
 		groupKeys.push_back(caster.tintKey);
 	}
 	if (groups.empty()) {
@@ -3277,8 +3728,14 @@ void GLRenderer::renderStencilAmbient(std::vector<PendingMesh>::iterator opaqueE
 		material.blend = BlendMode::Additive;
 		material.depthWrite = false;
 		drawIndexed(
-			glMesh->vertexBuffer, glMesh->indexBuffer, glMesh->indexCount, pending.transform, material,
-			pending.material.useVertexColor, false
+			glMesh->vertexBuffer,
+			glMesh->indexBuffer,
+			glMesh->indexCount,
+			glMesh->indexType,
+			pending.transform,
+			material,
+			pending.material.useVertexColor,
+			false
 		);
 	}
 
@@ -3322,9 +3779,8 @@ void GLRenderer::renderStencilLocalLights()
 		casters.clear();
 		const float rangeSq = light.range * light.range;
 		for (const PendingMesh& pending : m_pendingMeshes) {
-			if (pending.lines || pending.transient || pending.shadowOnly || !pending.mesh ||
-				pending.material.unlit || !pending.material.castShadows ||
-				pending.material.blend == BlendMode::Additive) {
+			if (pending.lines || pending.transient || pending.shadowOnly || !pending.mesh || pending.material.unlit ||
+				!pending.material.castShadows || pending.material.blend == BlendMode::Additive) {
 				continue;
 			}
 			GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
@@ -3376,8 +3832,8 @@ void GLRenderer::renderStencilLocalLights()
 		setPolygonOffset(0.0f, 0.0f);
 
 		for (const PendingMesh& pending : m_pendingMeshes) {
-			if (pending.shadowOnly || pending.transient || pending.lines || !pending.mesh ||
-				pending.material.unlit || pending.material.blend != BlendMode::None) {
+			if (pending.shadowOnly || pending.transient || pending.lines || !pending.mesh || pending.material.unlit ||
+				pending.material.blend != BlendMode::None) {
 				continue;
 			}
 			GLMesh* glMesh = static_cast<GLMesh*>(pending.mesh.get());
@@ -3389,8 +3845,14 @@ void GLRenderer::renderStencilLocalLights()
 			material.depthWrite = false;
 			material.depthTest = true;
 			drawIndexed(
-				glMesh->vertexBuffer, glMesh->indexBuffer, glMesh->indexCount, pending.transform, material,
-				pending.material.useVertexColor, false
+				glMesh->vertexBuffer,
+				glMesh->indexBuffer,
+				glMesh->indexCount,
+				glMesh->indexType,
+				pending.transform,
+				material,
+				pending.material.useVertexColor,
+				false
 			);
 		}
 
@@ -3425,8 +3887,8 @@ void GLRenderer::endFrame()
 	const bool wantShadows = m_light.shadowsEnabled && m_light.shadowTechnique != ShadowTechnique::None;
 	const bool wantStencil = wantShadows && m_light.shadowTechnique == ShadowTechnique::Stencil;
 	const bool hasStencilTarget = m_sceneFramebuffer ? m_sceneHasStencil : m_stencilBits > 0;
-	const bool stencilShadows = wantStencil && hasStencilTarget && m_stencilShader &&
-		m_stencilShader->volumeProgram && m_stencilShader->modulateProgram;
+	const bool stencilShadows = wantStencil && hasStencilTarget && m_stencilShader && m_stencilShader->volumeProgram &&
+								m_stencilShader->modulateProgram;
 	if (wantStencil && !stencilShadows && !m_stencilWarningShown) {
 		StandardOut::singleton()->print(
 			MESSAGE_WARNING, "OpenGL renderer: stencil shadows unavailable, using shadow maps"
@@ -3452,6 +3914,9 @@ void GLRenderer::endFrame()
 	// Keys are computed once (O(n)) instead of per comparison (O(n log n)).
 	const Vec3& cameraPosition = m_camera.position;
 	for (PendingMesh& pending : m_pendingMeshes) {
+		if (pending.sortDistanceProvided) {
+			continue;
+		}
 		float dx = pending.transform.m[12] - cameraPosition.x;
 		float dy = pending.transform.m[13] - cameraPosition.y;
 		float dz = pending.transform.m[14] - cameraPosition.z;
@@ -3459,14 +3924,13 @@ void GLRenderer::endFrame()
 	}
 	auto opaqueFirst = m_pendingMeshes.end();
 	if (!m_pendingMeshes.empty()) {
-		opaqueFirst = std::stable_partition(
-			m_pendingMeshes.begin(), m_pendingMeshes.end(),
-			[](const PendingMesh& pending) { return pending.material.blend == BlendMode::None && !pending.lines; }
-		);
-		std::stable_sort(
-			opaqueFirst, m_pendingMeshes.end(),
-			[](const PendingMesh& a, const PendingMesh& b) { return a.sortDistanceSq > b.sortDistanceSq; }
-		);
+		opaqueFirst =
+			std::stable_partition(m_pendingMeshes.begin(), m_pendingMeshes.end(), [](const PendingMesh& pending) {
+				return pending.material.blend == BlendMode::None && !pending.lines;
+			});
+		std::stable_sort(opaqueFirst, m_pendingMeshes.end(), [](const PendingMesh& a, const PendingMesh& b) {
+			return a.sortDistanceSq > b.sortDistanceSq;
+		});
 		// Reordering opaque draws is only safe when every opaque material
 		// writes and tests depth; then grouping by mesh+texture collapses
 		// buffer and texture binds without changing the image.
@@ -3478,19 +3942,16 @@ void GLRenderer::endFrame()
 			}
 		}
 		if (depthOrdered) {
-			std::stable_sort(
-				m_pendingMeshes.begin(), opaqueFirst,
-				[](const PendingMesh& a, const PendingMesh& b) {
-					if (a.mesh.get() != b.mesh.get()) {
-						return std::less<const Mesh*>()(a.mesh.get(), b.mesh.get());
-					}
-					if (a.material.texture.get() != b.material.texture.get()) {
-						return std::less<const Texture*>()(a.material.texture.get(), b.material.texture.get());
-					}
-					// Front-to-back within the group so early-z culls overdraw.
-					return a.sortDistanceSq < b.sortDistanceSq;
+			std::stable_sort(m_pendingMeshes.begin(), opaqueFirst, [](const PendingMesh& a, const PendingMesh& b) {
+				if (a.mesh.get() != b.mesh.get()) {
+					return std::less<const Mesh*>()(a.mesh.get(), b.mesh.get());
 				}
-			);
+				if (a.material.texture.get() != b.material.texture.get()) {
+					return std::less<const Texture*>()(a.material.texture.get(), b.material.texture.get());
+				}
+				// Front-to-back within the group so early-z culls overdraw.
+				return a.sortDistanceSq < b.sortDistanceSq;
+			});
 		}
 	}
 
@@ -3514,6 +3975,7 @@ void GLRenderer::endFrame()
 		unsigned int vertexBuffer = 0;
 		unsigned int indexBuffer = 0;
 		unsigned int indexCount = 0;
+		unsigned int indexType = GL_UNSIGNED_INT;
 		if (pending.transient) {
 			if (pending.cpuVertices.empty() || pending.cpuIndices.empty() || !m_streamVertexBuffer) {
 				continue;
@@ -3522,15 +3984,35 @@ void GLRenderer::endFrame()
 			setArrayBuffer(m_streamVertexBuffer);
 			glBufferData(
 				GL_ARRAY_BUFFER,
-				static_cast<std::ptrdiff_t>(pending.cpuVertices.size() * sizeof(Vertex)), pending.cpuVertices.data(),
+				static_cast<std::ptrdiff_t>(pending.cpuVertices.size() * sizeof(Vertex)),
+				pending.cpuVertices.data(),
 				GL_DYNAMIC_DRAW
 			);
 			setElementBuffer(m_streamIndexBuffer);
-			glBufferData(
-				GL_ELEMENT_ARRAY_BUFFER,
-				static_cast<std::ptrdiff_t>(pending.cpuIndices.size() * sizeof(std::uint32_t)),
-				pending.cpuIndices.data(), GL_DYNAMIC_DRAW
-			);
+			if (!m_uintIndices) {
+				if (pending.cpuVertices.size() > 65535) {
+					continue;
+				}
+				m_streamIndices16.resize(pending.cpuIndices.size());
+				for (std::size_t i = 0; i < pending.cpuIndices.size(); ++i) {
+					m_streamIndices16[i] = static_cast<std::uint16_t>(pending.cpuIndices[i]);
+				}
+				glBufferData(
+					GL_ELEMENT_ARRAY_BUFFER,
+					static_cast<std::ptrdiff_t>(m_streamIndices16.size() * sizeof(std::uint16_t)),
+					m_streamIndices16.data(),
+					GL_DYNAMIC_DRAW
+				);
+				indexType = GL_UNSIGNED_SHORT;
+			}
+			else {
+				glBufferData(
+					GL_ELEMENT_ARRAY_BUFFER,
+					static_cast<std::ptrdiff_t>(pending.cpuIndices.size() * sizeof(std::uint32_t)),
+					pending.cpuIndices.data(),
+					GL_DYNAMIC_DRAW
+				);
+			}
 			// Attrib pointers captured here reference the streamed buffer;
 			// the pointer state is per-buffer, not per-upload, so the cached
 			// layout stays valid for the next persistent mesh only when its
@@ -3549,8 +4031,14 @@ void GLRenderer::endFrame()
 			indexCount = static_cast<unsigned int>(glMesh->indexCount);
 		}
 		drawIndexed(
-			vertexBuffer, indexBuffer, indexCount, pending.transform, pending.material,
-			pending.material.useVertexColor || pending.lines, pending.lines
+			vertexBuffer,
+			indexBuffer,
+			indexCount,
+			indexType,
+			pending.transform,
+			pending.material,
+			pending.material.useVertexColor || pending.lines,
+			pending.lines
 		);
 	}
 	// Sky goes after opaque geometry (depth-tested, see drawSky) and before
@@ -3566,17 +4054,33 @@ void GLRenderer::endFrame()
 	m_pendingMeshes.clear();
 
 	// Present the internally scaled scene, then draw 2D at native resolution.
-	if (m_sceneFramebuffer) {
-		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFramebuffer);
-		shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-		blitFramebuffer(
-			0, 0, m_renderWidth, m_renderHeight, 0, 0, m_viewportWidth, m_viewportHeight, GL_COLOR_BUFFER_BIT,
-			GL_LINEAR
-		);
+	if (m_sceneFramebuffer && !m_context.surfaceless()) {
+		if ((m_toneMapping || m_depthBlur) && m_postShader && m_postShader->program) {
+			renderPostEffects();
+		}
+		else if (blitFramebuffer) {
+			shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFramebuffer);
+			shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+			blitFramebuffer(
+				0,
+				0,
+				m_renderWidth,
+				m_renderHeight,
+				0,
+				0,
+				m_viewportWidth,
+				m_viewportHeight,
+				GL_COLOR_BUFFER_BIT,
+				GL_LINEAR
+			);
+		}
 		shadowBindFramebuffer(GL_FRAMEBUFFER, 0);
+		invalidateStateCache();
 	}
 
-	flushSprites();
+	if (!m_context.surfaceless()) {
+		flushSprites();
+	}
 	m_inFrame = false;
 	m_shadowsActive = false;
 
@@ -3589,8 +4093,13 @@ void GLRenderer::endFrame()
 		static int frames = 0;
 		totalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart).count();
 		if (++frames >= 120) {
-			std::fprintf(stderr, "[RBX_PROFILE_RENDER] %.2f ms/frame (endFrame CPU, %d draws, %d tris)\n",
-				totalMs / frames, m_statistics.drawCalls, m_statistics.triangles);
+			std::fprintf(
+				stderr,
+				"[RBX_PROFILE_RENDER] %.2f ms/frame (endFrame CPU, %d draws, %d tris)\n",
+				totalMs / frames,
+				m_statistics.drawCalls,
+				m_statistics.triangles
+			);
 			totalMs = 0.0;
 			frames = 0;
 		}
@@ -3624,16 +4133,31 @@ void GLRenderer::swapBuffers()
 				const bool profileHist = std::getenv("RBX_PROFILE_HIST") != nullptr;
 				static int fast = 0, normal = 0, slow = 0, verySlow = 0;
 				if (profileHist) {
-					if (intervalMs < 15.0) ++fast;
-					else if (intervalMs < 18.5) ++normal;
-					else if (intervalMs < 30.0) ++slow;
-					else ++verySlow;
+					if (intervalMs < 15.0) {
+						++fast;
+					}
+					else if (intervalMs < 18.5) {
+						++normal;
+					}
+					else if (intervalMs < 30.0) {
+						++slow;
+					}
+					else {
+						++verySlow;
+					}
 				}
 				if (++frames >= 120) {
 					double frameMs = totalMs / frames;
 					std::fprintf(stderr, "[RBX_PROFILE_FPS] %.1f fps (%.2f ms/frame)\n", 1000.0 / frameMs, frameMs);
 					if (profileHist) {
-						std::fprintf(stderr, "[RBX_PROFILE_HIST] <15ms:%d 15-18.5ms:%d 18.5-30ms:%d >30ms:%d\n", fast, normal, slow, verySlow);
+						std::fprintf(
+							stderr,
+							"[RBX_PROFILE_HIST] <15ms:%d 15-18.5ms:%d 18.5-30ms:%d >30ms:%d\n",
+							fast,
+							normal,
+							slow,
+							verySlow
+						);
 						fast = normal = slow = verySlow = 0;
 					}
 					totalMs = 0.0;
@@ -3673,7 +4197,7 @@ void GLRenderer::drawSky()
 
 	setupAttribs(AttribLayout::Sky, m_skyShader->cubeVertexBuffer);
 	setElementBuffer(m_skyShader->cubeIndexBuffer);
-	glDrawElements(GL_TRIANGLES, m_skyShader->cubeIndexCount, GL_UNSIGNED_INT, nullptr);
+	glDrawElements(GL_TRIANGLES, m_skyShader->cubeIndexCount, m_skyShader->cubeIndexType, nullptr);
 
 	setDepthWrite(true);
 	setDepthTest(true);
@@ -3712,7 +4236,9 @@ void GLRenderer::ensureCelestialMeshes()
 {
 	if (!m_billboardMesh) {
 		MeshData quad;
-		const float positions[4][3] = {{-0.5f, -0.5f, 0.0f}, {0.5f, -0.5f, 0.0f}, {0.5f, 0.5f, 0.0f}, {-0.5f, 0.5f, 0.0f}};
+		const float positions[4][3] = {
+			{-0.5f, -0.5f, 0.0f}, {0.5f, -0.5f, 0.0f}, {0.5f, 0.5f, 0.0f}, {-0.5f, 0.5f, 0.0f}
+		};
 		const float uvs[4][2] = {{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}};
 		for (int i = 0; i < 4; ++i) {
 			Vertex vertex;
@@ -3747,9 +4273,12 @@ void GLRenderer::ensureCelestialMeshes()
 			const Vec3 tangent1 = cross(position, reference).normalized();
 			const Vec3 tangent2 = cross(position, tangent1);
 			const std::uint32_t base = static_cast<std::uint32_t>(stars.vertices.size());
-			const Vec3 corners[4] = {position - tangent1 * half - tangent2 * half,
-				position + tangent1 * half - tangent2 * half, position + tangent1 * half + tangent2 * half,
-				position - tangent1 * half + tangent2 * half};
+			const Vec3 corners[4] = {
+				position - tangent1 * half - tangent2 * half,
+				position + tangent1 * half - tangent2 * half,
+				position + tangent1 * half + tangent2 * half,
+				position - tangent1 * half + tangent2 * half
+			};
 			for (const Vec3& corner : corners) {
 				Vertex vertex;
 				vertex.x = corner.x;
@@ -3784,7 +4313,10 @@ void GLRenderer::drawCelestials()
 	const Vec3 up(view[1], view[5], view[9]);
 	const Vec3 forward(-view[2], -view[6], -view[10]);
 
-	auto queueBillboard = [&](const TextureRef& texture, const Vec3& direction, float size, const Color4& color,
+	auto queueBillboard = [&](const TextureRef& texture,
+							  const Vec3& direction,
+							  float size,
+							  const Color4& color,
 							  BlendMode blend) {
 		if (!texture || direction.length() < 0.001f || size <= 0.0f) {
 			return;
@@ -3806,14 +4338,16 @@ void GLRenderer::drawCelestials()
 	if (m_light.sunRaysAlpha > 0.0f) {
 		const float alpha = m_light.sunRaysAlpha;
 		queueBillboard(
-			m_sunRaysTexture, m_light.sunPosition, sunSize, Color4(alpha, alpha, alpha, alpha),
-			BlendMode::Additive
+			m_sunRaysTexture, m_light.sunPosition, sunSize, Color4(alpha, alpha, alpha, alpha), BlendMode::Additive
 		);
 	}
 	const float moonBrightness = m_light.moonBrightness;
 	queueBillboard(
-		m_moonTexture, m_light.moonPosition, skyScale * (500.0f / 2700.0f),
-		Color4(moonBrightness, moonBrightness, moonBrightness, 1.0f), BlendMode::Additive
+		m_moonTexture,
+		m_light.moonPosition,
+		skyScale * (500.0f / 2700.0f),
+		Color4(moonBrightness, moonBrightness, moonBrightness, 1.0f),
+		BlendMode::Additive
 	);
 
 	if (m_light.starsVisible && m_starsMesh) {
@@ -3826,10 +4360,10 @@ void GLRenderer::drawCelestials()
 		material.depthWrite = false;
 		material.doubleSided = true;
 		drawMesh(
-			m_starsMesh, material,
+			m_starsMesh,
+			material,
 			Mat4::fromBasis(
-				Vec3(starScale, 0.0f, 0.0f), Vec3(0.0f, starScale, 0.0f), Vec3(0.0f, 0.0f, starScale),
-				m_camera.position
+				Vec3(starScale, 0.0f, 0.0f), Vec3(0.0f, starScale, 0.0f), Vec3(0.0f, 0.0f, starScale), m_camera.position
 			),
 			false
 		);
@@ -3932,6 +4466,12 @@ void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
 		attrib(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, offsetof(Vertex, color));
 		glDisableVertexAttribArray(3);
 		break;
+	case AttribLayout::Post:
+		attrib(0, 2, GL_FLOAT, GL_FALSE, 0);
+		glDisableVertexAttribArray(1);
+		glDisableVertexAttribArray(2);
+		glDisableVertexAttribArray(3);
+		break;
 	}
 	m_attribLayout = layout;
 	m_attribBuffer = vertexBuffer;
@@ -4014,6 +4554,30 @@ void GLRenderer::applyBlendMode(BlendMode blend)
 	m_blendValid = true;
 }
 
+void GLRenderer::setDrawBuffer(unsigned int mode)
+{
+	// GLES2 has no glDrawBuffer; the default colour attachment is already it.
+	if (GL::DrawBuffer) {
+		GL::DrawBuffer(mode);
+	}
+}
+
+void GLRenderer::setReadBuffer(unsigned int mode)
+{
+	if (GL::ReadBuffer) {
+		GL::ReadBuffer(mode);
+	}
+}
+
+void GLRenderer::clearDepth(float value)
+{
+	// All callers clear to 1.0f, which is the GL default; GLES2 has no
+	// glClearDepth entry point, so skipping is safe there.
+	if (GL::ClearDepthf) {
+		GL::ClearDepthf(value);
+	}
+}
+
 void GLRenderer::uploadLocalLightUniforms(int onlyIndex)
 {
 	MeshShader& shader = *m_meshShader;
@@ -4031,12 +4595,12 @@ void GLRenderer::uploadLocalLightUniforms(int onlyIndex)
 		const LocalLight& light = m_light.localLights[i];
 		const auto finite = [](float v) { return std::isfinite(v); };
 		const bool valid = finite(light.position.x) && finite(light.position.y) && finite(light.position.z) &&
-			finite(light.direction.x) && finite(light.direction.y) && finite(light.direction.z) &&
-			finite(light.right.x) && finite(light.right.y) && finite(light.right.z) && finite(light.up.x) &&
-			finite(light.up.y) && finite(light.up.z) && finite(light.color.r) && finite(light.color.g) &&
-			finite(light.color.b) && finite(light.brightness) && finite(light.range) &&
-			finite(light.angleDegrees) && light.brightness > 0.0f && light.range > 0.0f &&
-			light.color.r + light.color.g + light.color.b > 0.0f;
+						   finite(light.direction.x) && finite(light.direction.y) && finite(light.direction.z) &&
+						   finite(light.right.x) && finite(light.right.y) && finite(light.right.z) &&
+						   finite(light.up.x) && finite(light.up.y) && finite(light.up.z) && finite(light.color.r) &&
+						   finite(light.color.g) && finite(light.color.b) && finite(light.brightness) &&
+						   finite(light.range) && finite(light.angleDegrees) && light.brightness > 0.0f &&
+						   light.range > 0.0f && light.color.r + light.color.g + light.color.b > 0.0f;
 
 		Vec3 direction = light.direction.normalized();
 		if (direction.length() < 0.001f) {
@@ -4132,19 +4696,21 @@ void GLRenderer::uploadFrameUniforms()
 	if (m_shadowsActive) {
 		glUniformMatrix4fv(shader.cascadeViewProjection, 4, GL_FALSE, m_cascadeViewProjections[0].m);
 		glUniform4f(
-			shader.cascadeOffsetX, 0.0f, m_shadowMap.columns > 1 ? 1.0f : 0.0f, 0.0f,
+			shader.cascadeOffsetX,
+			0.0f,
+			m_shadowMap.columns > 1 ? 1.0f : 0.0f,
+			0.0f,
 			m_shadowMap.columns > 1 ? 1.0f : 0.0f
 		);
 		glUniform4f(
-			shader.cascadeOffsetY, 0.0f, 0.0f, m_shadowMap.rows > 1 ? 1.0f : 0.0f,
-			m_shadowMap.rows > 1 ? 1.0f : 0.0f
+			shader.cascadeOffsetY, 0.0f, 0.0f, m_shadowMap.rows > 1 ? 1.0f : 0.0f, m_shadowMap.rows > 1 ? 1.0f : 0.0f
 		);
 		glUniform4f(
-			shader.cascadeSplits, m_cascadeSplits[0], m_cascadeSplits[1], m_cascadeSplits[2],
-			m_cascadeSplits[3]
+			shader.cascadeSplits, m_cascadeSplits[0], m_cascadeSplits[1], m_cascadeSplits[2], m_cascadeSplits[3]
 		);
 		glUniform2f(
-			shader.cascadeUvScale, 1.0f / static_cast<float>(m_shadowMap.columns),
+			shader.cascadeUvScale,
+			1.0f / static_cast<float>(m_shadowMap.columns),
 			1.0f / static_cast<float>(m_shadowMap.rows)
 		);
 		bindTextureCached(1, GL_TEXTURE_2D, m_shadowMap.texture);
@@ -4160,7 +4726,8 @@ void GLRenderer::uploadFrameUniforms()
 	// 17..28 (three textures per slot). Inactive slots bind harmless
 	// fallbacks so every declared sampler has a complete texture.
 	const unsigned int fallback2D =
-		m_shadowMap.texture ? m_shadowMap.texture : (m_whiteTextureRef ? static_cast<GLTexture*>(m_whiteTextureRef.get())->id : 0);
+		m_shadowMap.texture ? m_shadowMap.texture
+							: (m_whiteTextureRef ? static_cast<GLTexture*>(m_whiteTextureRef.get())->id : 0);
 	const unsigned int fallbackCube =
 		m_whiteCubeTextureRef ? static_cast<GLTexture*>(m_whiteCubeTextureRef.get())->id : 0;
 	for (int slot = 0; slot < kMaxLocalShadowLights; ++slot) {
@@ -4171,40 +4738,35 @@ void GLRenderer::uploadFrameUniforms()
 		glUniform1i(shader.localShadowColorMap[slot], 6 + slot * 3);
 		glUniform1i(shader.localShadowTintDepthMap[slot], 7 + slot * 3);
 		glUniform1f(
-			shader.localShadowTintEnabled[slot],
-			perspectiveActive && map.tintDepthFramebuffer != 0 ? 1.0f : 0.0f
+			shader.localShadowTintEnabled[slot], perspectiveActive && map.tintDepthFramebuffer != 0 ? 1.0f : 0.0f
 		);
+		bindTextureCached(5 + slot * 3, GL_TEXTURE_2D, perspectiveActive ? map.texture : fallback2D);
+		bindTextureCached(6 + slot * 3, GL_TEXTURE_2D, perspectiveActive ? map.colorTexture : fallback2D);
 		bindTextureCached(
-			5 + slot * 3, GL_TEXTURE_2D, perspectiveActive ? map.texture : fallback2D
-		);
-		bindTextureCached(
-			6 + slot * 3, GL_TEXTURE_2D, perspectiveActive ? map.colorTexture : fallback2D
-		);
-		bindTextureCached(
-			7 + slot * 3, GL_TEXTURE_2D,
-			perspectiveActive && map.tintDepthTexture ? map.tintDepthTexture : fallback2D
+			7 + slot * 3, GL_TEXTURE_2D, perspectiveActive && map.tintDepthTexture ? map.tintDepthTexture : fallback2D
 		);
 		glUniformMatrix4fv(shader.localShadowViewProjection[slot], 1, GL_FALSE, m_localShadowViewProjections[slot].m);
 
-		const bool cubeActive = m_localShadowsRendered && m_localShadowSlotTypes[slot] == 2 && map.cubeDepthFramebuffer != 0;
+		const bool cubeActive =
+			m_localShadowsRendered && m_localShadowSlotTypes[slot] == 2 && map.cubeDepthFramebuffer != 0;
 		glUniform1i(shader.localCubeDepthMap[slot], 17 + slot * 3);
 		glUniform1i(shader.localCubeColorMap[slot], 18 + slot * 3);
 		glUniform1i(shader.localCubeTintDepthMap[slot], 19 + slot * 3);
-		bindTextureCached(
-			17 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeDepthTexture : fallbackCube
-		);
-		bindTextureCached(
-			18 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeColorTexture : fallbackCube
-		);
-		bindTextureCached(
-			19 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeTintDepthTexture : fallbackCube
-		);
+		bindTextureCached(17 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeDepthTexture : fallbackCube);
+		bindTextureCached(18 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeColorTexture : fallbackCube);
+		bindTextureCached(19 + slot * 3, GL_TEXTURE_CUBE_MAP, cubeActive ? map.cubeTintDepthTexture : fallbackCube);
 	}
 }
 
 void GLRenderer::drawIndexed(
-	unsigned int vertexBuffer, unsigned int indexBuffer, unsigned int indexCount, const Mat4& transform,
-	const Material& material, bool useVertexColor, bool lines
+	unsigned int vertexBuffer,
+	unsigned int indexBuffer,
+	unsigned int indexCount,
+	unsigned int indexType,
+	const Mat4& transform,
+	const Material& material,
+	bool useVertexColor,
+	bool lines
 )
 {
 	if (!indexCount) {
@@ -4242,10 +4804,10 @@ void GLRenderer::drawIndexed(
 	setupAttribs(AttribLayout::Mesh, vertexBuffer);
 	setElementBuffer(indexBuffer);
 	if (lines) {
-		glDrawElements(GL_LINES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
+		glDrawElements(GL_LINES, static_cast<GLsizei>(indexCount), indexType, nullptr);
 	}
 	else {
-		glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT, nullptr);
+		glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indexCount), indexType, nullptr);
 	}
 
 	m_statistics.drawCalls++;
@@ -4254,18 +4816,28 @@ void GLRenderer::drawIndexed(
 }
 
 void GLRenderer::drawMesh(
-	const MeshRef& mesh, const Material& material, const Mat4& transform, bool shadowOnly
+	const MeshRef& mesh, const Material& material, const Mat4& transform, bool shadowOnly, float sortDistanceSq
 )
 {
 	if (!m_initialised || !mesh) {
 		return;
 	}
-	m_pendingMeshes.push_back({mesh, material, transform, false, shadowOnly});
+	PendingMesh pending;
+	pending.mesh = mesh;
+	pending.material = material;
+	pending.transform = transform;
+	pending.shadowOnly = shadowOnly;
+	pending.sortDistanceSq = sortDistanceSq;
+	pending.sortDistanceProvided = sortDistanceSq >= 0.0f;
+	m_pendingMeshes.push_back(std::move(pending));
 }
 
 void GLRenderer::drawTriangles(
-	const std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices, const Mat4& transform,
-	const Color4& color, BlendMode blend
+	const std::vector<Vertex>& vertices,
+	const std::vector<std::uint32_t>& indices,
+	const Mat4& transform,
+	const Color4& color,
+	BlendMode blend
 )
 {
 	if (!m_initialised || vertices.empty() || indices.empty()) {
@@ -4364,7 +4936,9 @@ void GLRenderer::flushSprites()
 		return;
 	}
 
-	Mat4 projection = Mat4::ortho(0.0f, static_cast<float>(m_context.width()), 0.0f, static_cast<float>(m_context.height()), -1.0f, 1.0f);
+	Mat4 projection = Mat4::ortho(
+		0.0f, static_cast<float>(m_context.width()), 0.0f, static_cast<float>(m_context.height()), -1.0f, 1.0f
+	);
 	// Convert to a top-left origin, y-down coordinate system.
 	projection.m[5] = -projection.m[5];
 	projection.m[13] = 1.0f;
@@ -4382,16 +4956,13 @@ void GLRenderer::flushSprites()
 	TextureRef currentTexture;
 	BlendMode currentBlend = BlendMode::Alpha;
 	std::vector<Vertex>& vertices = m_spriteVertices;
-	std::vector<std::uint32_t>& indices = m_spriteIndices;
 	vertices.clear();
-	indices.clear();
 
 	auto flushBatch = [&]() {
 		if (!vertices.empty() && currentTexture) {
-			flushSpriteBatch(currentTexture, currentBlend, vertices, indices);
+			flushSpriteBatch(currentTexture, currentBlend, vertices);
 		}
 		vertices.clear();
-		indices.clear();
 	};
 
 	for (const PendingSprite& sprite : m_pendingSprites) {
@@ -4404,7 +4975,6 @@ void GLRenderer::flushSprites()
 			continue;
 		}
 
-		std::uint32_t base = static_cast<std::uint32_t>(vertices.size());
 		const Color4& color = sprite.color;
 		std::uint32_t packed = packColor(color);
 		Vertex v;
@@ -4414,6 +4984,9 @@ void GLRenderer::flushSprites()
 		v.nz = 0.0f;
 		v.z = 0.0f;
 
+		// Six vertices in triangle order for glDrawArrays: (TL, TR, BR)
+		// and (TL, BR, BL). Corner order alone would make every second
+		// triangle span into the neighbouring quad.
 		v.x = sprite.destination.x0;
 		v.y = sprite.destination.y0;
 		v.u = sprite.source.x0;
@@ -4433,17 +5006,22 @@ void GLRenderer::flushSprites()
 		vertices.push_back(v);
 
 		v.x = sprite.destination.x0;
+		v.y = sprite.destination.y0;
+		v.u = sprite.source.x0;
+		v.v = sprite.source.y0;
+		vertices.push_back(v);
+
+		v.x = sprite.destination.x1;
+		v.y = sprite.destination.y1;
+		v.u = sprite.source.x1;
+		v.v = sprite.source.y1;
+		vertices.push_back(v);
+
+		v.x = sprite.destination.x0;
 		v.y = sprite.destination.y1;
 		v.u = sprite.source.x0;
 		v.v = sprite.source.y1;
 		vertices.push_back(v);
-
-		indices.push_back(base + 0);
-		indices.push_back(base + 1);
-		indices.push_back(base + 2);
-		indices.push_back(base + 0);
-		indices.push_back(base + 2);
-		indices.push_back(base + 3);
 	}
 	flushBatch();
 
@@ -4454,10 +5032,7 @@ void GLRenderer::flushSprites()
 	m_pendingSprites.clear();
 }
 
-void GLRenderer::flushSpriteBatch(
-	const TextureRef& texture, BlendMode blend, const std::vector<Vertex>& vertices,
-	const std::vector<std::uint32_t>& indices
-)
+void GLRenderer::flushSpriteBatch(const TextureRef& texture, BlendMode blend, const std::vector<Vertex>& vertices)
 {
 	if (vertices.empty() || !texture) {
 		return;
@@ -4474,17 +5049,31 @@ void GLRenderer::flushSpriteBatch(
 
 	setupAttribs(AttribLayout::Sprite, m_spriteShader->vertexBuffer);
 
-	glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(indices.size()), GL_UNSIGNED_INT, indices.data());
+	glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
 
 	m_statistics.drawCalls++;
-	m_statistics.triangles += indices.size() / 3;
+	m_statistics.triangles += vertices.size() / 3;
+}
+
+bool GLRenderer::readPixels(int x, int y, int width, int height, std::vector<std::uint8_t>& rgba)
+{
+	if (!m_initialised || width <= 0 || height <= 0 || !GL::ReadPixels) {
+		return false;
+	}
+	m_context.makeCurrent();
+	rgba.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4, 0);
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_offscreen && m_sceneFramebuffer ? m_sceneFramebuffer : 0);
+	GL::ReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+	invalidateStateCache();
+	return true;
 }
 
 std::string GLRenderer::backendName() const
 {
 	const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
 	const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-	std::string result = "OpenGL";
+	std::string result = m_dialect == ShaderDialect::Desktop ? "OpenGL" : "OpenGL ES";
 	if (version) {
 		result += " ";
 		result += version;
@@ -4497,9 +5086,33 @@ std::string GLRenderer::backendName() const
 	return result;
 }
 
-Renderer* createRenderer()
+Renderer* createGLRenderer(RendererBackend backend)
 {
-	return new GLRenderer();
+	if (backend == RendererBackend::Vulkan) {
+		return nullptr;
+	}
+	return new GLRenderer(backend);
+}
+
+Renderer* createGLOffscreenRenderer(int width, int height, RendererBackend backend)
+{
+	if (backend == RendererBackend::Vulkan || width <= 0 || height <= 0) {
+		return nullptr;
+	}
+	auto renderer = std::make_unique<GLRenderer>(backend, true);
+	if (!renderer->attach(nullptr, width, height)) {
+		if (backend != RendererBackend::OpenGL) {
+			return nullptr;
+		}
+		// Windows EGL implementations commonly expose GLES only; thumbnails
+		// still work with the ES3/ES2 shader dialects.
+		renderer = std::make_unique<GLRenderer>(RendererBackend::GLES, true);
+		if (!renderer->attach(nullptr, width, height)) {
+			return nullptr;
+		}
+	}
+
+	return renderer.release();
 }
 
 } // namespace RBX::Graphics
