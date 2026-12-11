@@ -27,6 +27,8 @@ public:
 		c_graphicsModeOpenGL,
 		c_graphicsModeNoGraphics,
 		c_graphicsModeOpenGLNew,
+		c_graphicsModeGLES,
+		c_graphicsModeVulkan,
 	};
 
 	enum FrameRateManagerMode

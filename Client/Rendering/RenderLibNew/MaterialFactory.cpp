@@ -3,13 +3,8 @@
 #include "util/ContentProvider.h"
 
 #include <G3D/GImage.h>
-#include <OgreImage.h>
-#include <OgreLogManager.h>
-#include <OgreTextureManager.h>
 #include <algorithm>
-#include <cstdio>
 #include <rbxgraphics/Renderer.h>
-#include <sstream>
 #include <stdexcept>
 
 namespace RBX::ViewNew {
@@ -22,97 +17,16 @@ class MegaTextureProxy : public RenderNew::TextureProxy
 	friend class MaterialFactory;
 
 private:
-	float _stripWidth;
-
 	MegaTextureProxy(G3D::TextureManager& textureManager, const std::string& filename)
-		: TextureProxy(textureManager, filename, false), _stripWidth(0.0f)
+		: TextureProxy(textureManager, filename, false)
 	{
 	}
 
 public:
 	static const unsigned int numStrips = 32;
 
-	static float stripWidth();
-
-	G3D::ReferenceCountedPointer<G3D::Texture> resolve(G3D::RenderDevice* rd) override;
-
 	virtual std::shared_ptr<RBX::Graphics::Texture> resolveGL(RBX::Graphics::Renderer* renderer) override;
 };
-
-static int megaTextureCounter = 0;
-
-class BadConversion : public std::runtime_error
-{
-public:
-	BadConversion(const std::string& s) : std::runtime_error(s) {}
-};
-
-std::string stringify(double x)
-{
-	std::ostringstream o;
-	if (!(o << x)) {
-		throw BadConversion("stringify(double)");
-	}
-	return o.str();
-}
-
-G3D::ReferenceCountedPointer<G3D::Texture> MegaTextureProxy::resolve(G3D::RenderDevice* rd)
-{
-	if (!loaded) {
-		unsigned int maxColors = std::min(numStrips, static_cast<unsigned int>(BrickColor::colorPalette().size()));
-
-		G3D::GImage image(filename, G3D::GImage::AUTODETECT);
-		G3D::GImage strip(image.width * numStrips, image.height, 3);
-
-		for (unsigned int i = 0; i < maxColors; ++i) {
-			G3D::Color3uint8 tint = BrickColor::colorPalette()[i].color3();
-			G3D::Color3uint8 table[256];
-			for (unsigned int j = 0; j < 256; ++j) {
-				table[j] = G3D::Color3uint8(j, j, j);
-				shadePixel(tint, table[j]);
-			}
-
-			for (int x = 0; x < image.width; ++x) {
-				for (int y = 0; y < image.height; ++y) {
-					const G3D::Color3uint8& source = image.pixel3(x, y);
-					G3D::Color3uint8& target = strip.pixel3(i * image.width + x, y);
-					target = table[source.r];
-				}
-			}
-		}
-
-		char name[8];
-		snprintf(name, sizeof(name), "ta%d", megaTextureCounter++);
-
-		Ogre::Image ogreImage;
-		ogreImage.loadDynamicImage(strip.byte(), strip.width, strip.height, 1, Ogre::PF_B8G8R8, false, 1, 0);
-		while (true) {
-			try {
-				m_texture = Ogre::TextureManager::getSingleton().create(name, "general");
-				m_texture->loadImage(ogreImage);
-				break;
-			}
-			catch (...) {
-				if (ogreImage.getWidth() <= 512 && ogreImage.getHeight() <= 512) {
-					Ogre::LogManager::getSingleton().logMessage(std::string("Give up on loading texture ") + name);
-					break;
-				}
-
-				Ogre::TextureManager::getSingleton().remove(m_texture->getHandle());
-				ogreImage.resize(ogreImage.getWidth() / 2, ogreImage.getHeight() / 2);
-				Ogre::LogManager::getSingleton().logMessage(
-					std::string("Error loading texture. Reduce size to ") + stringify(strip.width) + "x" +
-					stringify(strip.height) + " and try again\n"
-				);
-			}
-		}
-
-		root = nullptr;
-		loaded = true;
-	}
-
-	return texture;
-}
 
 std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(RBX::Graphics::Renderer* renderer)
 {

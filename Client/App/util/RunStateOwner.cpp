@@ -122,6 +122,13 @@ void RunService::runProc(std::shared_ptr<DataModel> dataModel)
 			desiredTime = getRealTime();
 		}
 
+		// A step callback bypasses the DataModel lock and can block on HTTP.
+		// Honor the stop request before starting another one: shutdown
+		// (DataModel::closeDataModel) joins this thread.
+		if (stopRequested.load()) {
+			break;
+		}
+
 		{
 			std::function<void(float)> callback;
 			{

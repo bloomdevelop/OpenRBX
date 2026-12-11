@@ -248,7 +248,7 @@ void SerializerV2::loadXML(std::istream& stream, RBX::DataModel* dataModel)
 	if (root->getTag() == tag_roblox) {
 		const XmlAttribute* version = root->findAttribute(tag_version);
 
-		if (!version->getValue(schemaVersionLoading)) {
+		if (!version || !version->getValue(schemaVersionLoading)) {
 			throw std::runtime_error("SerializerV2::loadXML no version number");
 		}
 

@@ -42,15 +42,9 @@ static bool isReasonable(const G3D::Vector3& v)
 
 static void invalidateGLMesh(const G3D::ReferenceCountedPointer<Chunk>& chunk)
 {
-	G3D::ReferenceCountedPointer<Mesh> mesh = chunk->getMesh();
-	if (mesh.isNull()) {
-		return;
-	}
-
-	Mesh::LevelRef level = mesh->detailLevel(0.0f);
-	if (level.notNull()) {
-		level->m_glMesh.reset();
-		level->m_glMeshDirty = true;
+	G3D::ReferenceCountedPointer<Mesh> mesh = chunk->peekMesh();
+	if (mesh.notNull()) {
+		mesh->invalidateGLMeshes();
 	}
 }
 
@@ -111,7 +105,7 @@ void AggregatingSceneManager::addModel(const G3D::ReferenceCountedPointer<Chunk>
 
 void AggregatingSceneManager::invalidateModel(const G3D::ReferenceCountedPointer<Chunk>& chunk, bool isSleeping)
 {
-	chunk->releaseEntity();
+	invalidateGLMesh(chunk);
 
 	if (isSleeping) {
 		invalidSleepingModels.insert(chunk);

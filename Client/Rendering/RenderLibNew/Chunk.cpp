@@ -1,6 +1,5 @@
 #include "renderlibnew/Chunk.h"
 
-#include "appdraw/RbxEntity.h"
 #include "renderlib/RenderStats.h"
 
 #include <G3D/g3dmath.h>
@@ -19,16 +18,6 @@ G3D::Color3 Chunk::shadowTint()
 	return material.notNull() ? material->shadowTint() : G3D::Color3::white();
 }
 
-void Chunk::releaseEntity()
-{
-	if (m_subEntity) {
-		m_entity->removeSubEntity(m_subEntity);
-	}
-
-	m_subEntity = nullptr;
-	m_entity = nullptr;
-}
-
 void AggregateChunk::makeMesh()
 {
 	mesh = Mesh::aggregate(components, _cframe, radius);
@@ -37,17 +26,11 @@ void AggregateChunk::makeMesh()
 Chunk::Chunk(float polygonOffset) : m_renderImportance(0.0f), polygonOffset(polygonOffset), radius(G3D::inf())
 {
 	RenderStats::chunkCount++;
-	m_subEntity = nullptr;
-	m_entity = nullptr;
 }
 
 Chunk::~Chunk()
 {
 	RenderStats::chunkCount--;
-
-	if (m_subEntity) {
-		m_entity->removeSubEntity(m_subEntity);
-	}
 }
 
 AggregateChunk::AggregateChunk(const G3D::ReferenceCountedPointer<Chunk>& firstChunk)

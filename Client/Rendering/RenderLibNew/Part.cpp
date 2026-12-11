@@ -231,6 +231,11 @@ G3D::ReferenceCountedPointer<RenderNew::Mesh> PartChunk::getMesh()
 	return mesh;
 }
 
+G3D::ReferenceCountedPointer<RenderNew::Mesh> PartChunk::peekMesh()
+{
+	return mesh;
+}
+
 Decal::~Decal() = default;
 
 void Decal::onDecalPropertyChanged(const Reflection::PropertyDescriptor* descriptor)

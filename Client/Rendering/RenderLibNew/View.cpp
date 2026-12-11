@@ -7,17 +7,14 @@
 #include "Part.h"
 #include "RenderSettings.h"
 #include "SphereMesh.h"
-#include "appdraw/RbxSceneManager.h"
-#include "appdraw/RbxSky.h"
-#include "appdraw/VisualEngine.h"
 #include "renderlibnew/AggregatingSceneManager.h"
 #include "util/ContentProvider.h"
 #include "util/Math.h"
 #include "util/NormalId.h"
 #include "util/standardout.h"
 #include "v8datamodel/DataModel.h"
-#include "v8datamodel/Light.h"
 #include "v8datamodel/Decal.h"
+#include "v8datamodel/Light.h"
 #include "v8datamodel/Lighting.h"
 #include "v8datamodel/PartInstance.h"
 #include "v8datamodel/ProceduralSky.h"
@@ -26,36 +23,14 @@
 
 #include <G3D/GImage.h>
 #include <GLG3D/TextureManager.h>
-#include <OgreDataStream.h>
-#include <OgreException.h>
-#include <OgreHardwarePixelBuffer.h>
-#include <OgreImage.h>
-#include <OgreLogManager.h>
-#include <OgreMaterialManager.h>
-#include <OgrePixelFormat.h>
-#include <OgreResourceGroupManager.h>
-#include <OgreStringConverter.h>
-#include <OgreTextureManager.h>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <rbxgraphics/Renderer.h>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 namespace RBX::ViewNew {
-
-char skyBoxMaterialScript[] =
-	"material %s\n{\n\ttechnique\n\t{\n\t\tpass\n\t\t{\n\t\t\tlighting off\n\t\t\tdepth_write "
-	"off\n\t\t\ttexture_unit\n\t\t\t{\n\t\t\t\tcubic_texture %s %s %s %s %s %s "
-	"separateUV\n\t\t\t\ttex_address_mode clamp\n\t\t\t}\n\t\t}\n\t}\n}\n";
-
-const char* imageFormatSuffixes[] = {"JPG", "BMP", "TGA", "PCX", "ICO", "PNG", "PPM", "PPM"};
 
 // Direction toward the sun in world space, with a sane fallback.
 G3D::Vector3 currentSunDir(Lighting* lighting)
@@ -105,19 +80,19 @@ struct SurfaceBasis
 SurfaceBasis surfaceBasisFor(NormalId face)
 {
 	switch (face) {
-		case NORM_X:
-			return {NORM_Z_NEG, NORM_Y};
-		case NORM_X_NEG:
-			return {NORM_Z, NORM_Y};
-		case NORM_Y:
-			return {NORM_X, NORM_Z_NEG};
-		case NORM_Y_NEG:
-			return {NORM_X, NORM_Z};
-		case NORM_Z:
-			return {NORM_X, NORM_Y};
-		case NORM_Z_NEG:
-		default:
-			return {NORM_X_NEG, NORM_Y};
+	case NORM_X:
+		return {NORM_Z_NEG, NORM_Y};
+	case NORM_X_NEG:
+		return {NORM_Z, NORM_Y};
+	case NORM_Y:
+		return {NORM_X, NORM_Z_NEG};
+	case NORM_Y_NEG:
+		return {NORM_X, NORM_Z};
+	case NORM_Z:
+		return {NORM_X, NORM_Y};
+	case NORM_Z_NEG:
+	default:
+		return {NORM_X_NEG, NORM_Y};
 	}
 }
 
@@ -175,22 +150,26 @@ void collectLocalLights(DataModel* dataModel, RenderNew::RenderScene* scene)
 			local.direction = toVec(RBX::Math::getWorldNormal(face, frame));
 			local.right = toVec(RBX::Math::getWorldNormal(basis.right, frame));
 			local.up = toVec(RBX::Math::getWorldNormal(basis.up, frame));
-			local.halfWidth = std::max(0.0f, basis.right == NORM_X || basis.right == NORM_X_NEG ? size.x * 0.5f
-																								  : basis.right == NORM_Y ||
-																				  basis.right == NORM_Y_NEG
-																					  ? size.y * 0.5f
-																					  : size.z * 0.5f);
-			local.halfHeight = std::max(0.0f, basis.up == NORM_X || basis.up == NORM_X_NEG ? size.x * 0.5f
-																							: basis.up == NORM_Y ||
-																				basis.up == NORM_Y_NEG
-																					? size.y * 0.5f
-																					: size.z * 0.5f);
+			local.halfWidth = std::max(
+				0.0f,
+				basis.right == NORM_X || basis.right == NORM_X_NEG   ? size.x * 0.5f
+				: basis.right == NORM_Y || basis.right == NORM_Y_NEG ? size.y * 0.5f
+																	 : size.z * 0.5f
+			);
+			local.halfHeight = std::max(
+				0.0f,
+				basis.up == NORM_X || basis.up == NORM_X_NEG   ? size.x * 0.5f
+				: basis.up == NORM_Y || basis.up == NORM_Y_NEG ? size.y * 0.5f
+															   : size.z * 0.5f
+			);
 			// Centre of the emitting face, nudged slightly outward so the
 			// parent part itself does not shadow its own surface light.
 			const G3D::Vector3 normal = normalIdToVector3(face);
-			const G3D::Vector3 faceCenterLocal(normal.x * size.x * 0.5f, normal.y * size.y * 0.5f, normal.z * size.z * 0.5f);
-			local.position = toVec(frame.pointToWorldSpace(faceCenterLocal) +
-								   RBX::Math::getWorldNormal(face, frame) * 0.05f);
+			const G3D::Vector3 faceCenterLocal(
+				normal.x * size.x * 0.5f, normal.y * size.y * 0.5f, normal.z * size.z * 0.5f
+			);
+			local.position =
+				toVec(frame.pointToWorldSpace(faceCenterLocal) + RBX::Math::getWorldNormal(face, frame) * 0.05f);
 			local.range = surface->sanitizedRange();
 			local.angleDegrees = surface->sanitizedAngle();
 		}
@@ -204,13 +183,13 @@ void collectLocalLights(DataModel* dataModel, RenderNew::RenderScene* scene)
 	scene->setLocalLights(std::move(lights));
 }
 
-constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree, Ogre cubemap rebake
+constexpr float kCosBakeSunMove = 0.99985f; // ~1 degree, legacy cubemap rebake
 constexpr float kCosSkySunMove = 0.99966f;  // ~1.5 degrees, GL sky/reflection cube
 constexpr int kSkyCubeFaceSize = 128;
 
-// ProceduralSky::renderFaces() follows Ogre's face convention. OpenGL's
-// cubemap axes mirror the four side faces and invert the +Y face, so flip
-// those faces in place before uploading the baked sky to GL.
+// ProceduralSky::renderFaces() follows the legacy cubemap face convention.
+// OpenGL's cubemap axes mirror the four side faces and invert the +Y face,
+// so flip those faces in place before uploading the baked sky to GL.
 static void flipRgbFace(G3D::uint8* face, int size, bool flipX, bool flipY)
 {
 	const size_t rowBytes = static_cast<size_t>(size) * 3;
@@ -329,298 +308,6 @@ void View::suppressSkybox()
 	}
 }
 
-void View::loadSkyBox(void* rd)
-{
-	Ogre::VisualEngine* engine = static_cast<Ogre::VisualEngine*>(rd);
-	std::string files[6];
-	Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
-
-	ContentId up = ContentId();
-	ContentId lf = ContentId();
-	ContentId rt = ContentId();
-	ContentId bk = ContentId();
-	ContentId ft = ContentId();
-	ContentId dn = ContentId();
-	if (lighting->sky == nullptr) {
-		up = ContentId::fromAssets("Sky\\null_plainsky512_up.jpg");
-		lf = ContentId::fromAssets("Sky\\null_plainsky512_lf.jpg");
-		rt = ContentId::fromAssets("Sky\\null_plainsky512_rt.jpg");
-		bk = ContentId::fromAssets("Sky\\null_plainsky512_bk.jpg");
-		ft = ContentId::fromAssets("Sky\\null_plainsky512_ft.jpg");
-		dn = ContentId::fromAssets("Sky\\null_plainsky512_dn.jpg");
-	}
-	else {
-		up = lighting->sky->skyUp;
-		dn = lighting->sky->skyDn;
-		lf = lighting->sky->skyLf;
-		rt = lighting->sky->skyRt;
-		ft = lighting->sky->skyFt;
-		bk = lighting->sky->skyBk;
-	}
-
-	std::string skyFolder =
-		ContentProvider::singleton().getAssetFile("Sky") + (char) std::filesystem::path::preferred_separator;
-	try {
-		files[0] = ContentProvider::singleton().getFile(ft);
-		files[1] = ContentProvider::singleton().getFile(bk);
-		files[2] = ContentProvider::singleton().getFile(lf);
-		files[3] = ContentProvider::singleton().getFile(rt);
-		files[4] = ContentProvider::singleton().getFile(up);
-		files[5] = ContentProvider::singleton().getFile(dn);
-	}
-	catch (...) {
-		files[0] = skyFolder + "null_plainsky512_ft.jpg";
-		files[1] = skyFolder + "null_plainsky512_bk.jpg";
-		files[2] = skyFolder + "null_plainsky512_lf.jpg";
-		files[3] = skyFolder + "null_plainsky512_rt.jpg";
-		files[4] = skyFolder + "null_plainsky512_up.jpg";
-		files[5] = skyFolder + "null_plainsky512_dn.jpg";
-	}
-
-	std::string moved[6];
-	std::string baseName;
-	std::string path;
-	Ogre::StringUtil::splitFilename(files[0], baseName, path);
-	if (baseName.find(".") == std::string::npos) {
-		G3D::GImage::Format format = G3D::GImage::resolveFormat(files[0]);
-		std::string suffix;
-		if (format >= 0 && format < sizeof(imageFormatSuffixes) / sizeof(imageFormatSuffixes[0])) {
-			suffix = std::string(".") + imageFormatSuffixes[format];
-		}
-		else {
-			suffix = ".raw";
-		}
-
-		for (int i = 0; i < 6; i++) {
-			moved[i] = files[i] + suffix;
-#ifdef _WIN32
-			MoveFileEx(files[i].c_str(), moved[i].c_str(), MOVEFILE_REPLACE_EXISTING);
-#else
-			std::rename(files[i].c_str(), moved[i].c_str());
-#endif
-			files[i] = moved[i];
-		}
-	}
-
-	std::string shortNames[6];
-	for (int i = 0; i < 6; i++) {
-#ifdef _WIN32
-		char shortName[0x400];
-		GetShortPathName(files[i].c_str(), shortName, sizeof(shortName));
-		shortNames[i] = shortName;
-#else
-		shortNames[i] = files[i];
-#endif
-	}
-
-	char script[0x800];
-	snprintf(
-		script,
-		sizeof(script),
-		skyBoxMaterialScript,
-		"rbxskybox",
-		shortNames[1].c_str(),
-		shortNames[0].c_str(),
-		shortNames[2].c_str(),
-		shortNames[3].c_str(),
-		shortNames[4].c_str(),
-		shortNames[5].c_str()
-	);
-
-	Ogre::DataStreamPtr stream(new Ogre::MemoryDataStream(script, strlen(script) + 1));
-	if (Ogre::MaterialManager::getSingleton().resourceExists("rbxskybox")) {
-		Ogre::MaterialManager::getSingleton().remove("rbxskybox");
-	}
-	try {
-		Ogre::MaterialManager::getSingleton().parseScript(stream, "General");
-		Ogre::MaterialPtr material = Ogre::MaterialManager::getSingleton().getByName("rbxskybox");
-
-		Ogre::RbxSceneManager* sceneManager = static_cast<Ogre::RbxSceneManager*>(engine->m_sceneManager);
-		sceneManager->m_skyFolder = skyFolder;
-		engine->m_sceneManager->setSkyBox(
-			true,
-			"rbxskybox",
-			Ogre::RbxSky::SKYBOX_DISTANCE,
-			true,
-			Ogre::Quaternion::IDENTITY,
-			Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
-		);
-
-		if (!sceneManager->m_sky.isNull()) {
-			sceneManager->m_sky->setSunAngularSize(21.0f);
-		}
-	}
-	catch (Ogre::Exception& e) {
-		Ogre::LogManager::getSingleton().logMessage(std::string("RBX error in skybox: ") + e.what());
-	}
-
-	if (moved[0] != "") {
-		for (int i = 0; i < 6; i++) {
-#ifdef _WIN32
-			MoveFileEx(moved[i].c_str(), files[i].c_str(), MOVEFILE_REPLACE_EXISTING);
-#else
-			std::rename(moved[i].c_str(), files[i].c_str());
-#endif
-		}
-	}
-}
-
-void View::loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir)
-{
-	Ogre::VisualEngine* engine = static_cast<Ogre::VisualEngine*>(rd);
-	const int size = RBX::ProceduralSky::DEFAULT_FACE_SIZE;
-	const size_t faceBytes = static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size));
-
-	// RbxSceneManager's skybox frames are front, back, left, right, up, down.
-	static const char* const faceNames[RBX::ProceduralSky::FACE_COUNT] = {
-		"rbxproceduralsky_front",
-		"rbxproceduralsky_back",
-		"rbxproceduralsky_left",
-		"rbxproceduralsky_right",
-		"rbxproceduralsky_up",
-		"rbxproceduralsky_down",
-	};
-
-	std::vector<G3D::uint8> pixels(
-		static_cast<size_t>(RBX::ProceduralSky::facePixelCount(size)) * RBX::ProceduralSky::FACE_COUNT
-	);
-	proceduralSky->renderFaces(pixels.data(), size, sunDir);
-
-	try {
-		for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; face++) {
-			Ogre::TexturePtr texture;
-			if (Ogre::TextureManager::getSingleton().resourceExists(faceNames[face])) {
-				texture = Ogre::TextureManager::getSingleton().getByName(faceNames[face]);
-			}
-			else {
-				texture = Ogre::TextureManager::getSingleton().createManual(
-					faceNames[face],
-					"General",
-					Ogre::TEX_TYPE_2D,
-					size,
-					size,
-					0,
-					Ogre::PF_BYTE_RGB,
-					Ogre::TU_DYNAMIC_WRITE_ONLY
-				);
-			}
-
-			Ogre::HardwarePixelBufferSharedPtr buffer = texture->getBuffer(0, 0);
-			const Ogre::PixelBox& box = buffer->lock(
-				Ogre::Image::Box(0, 0, size, size), Ogre::HardwareBuffer::HBL_DISCARD
-			);
-
-			G3D::uint8* source = pixels.data() + faceBytes * face;
-			const Ogre::PixelBox sourceBox(
-				Ogre::Image::Box(0, 0, size, size), Ogre::PF_BYTE_RGB, source
-			);
-
-			try {
-				Ogre::PixelUtil::bulkPixelConversion(sourceBox, box);
-			}
-			catch (...) {
-				buffer->unlock();
-				throw;
-			}
-
-			buffer->unlock();
-		}
-
-		char script[0x800];
-		snprintf(
-			script,
-			sizeof(script),
-			skyBoxMaterialScript,
-			"rbxproceduralsky",
-			faceNames[RBX::ProceduralSky::FACE_FRONT],
-			faceNames[RBX::ProceduralSky::FACE_BACK],
-			faceNames[RBX::ProceduralSky::FACE_LEFT],
-			faceNames[RBX::ProceduralSky::FACE_RIGHT],
-			faceNames[RBX::ProceduralSky::FACE_UP],
-			faceNames[RBX::ProceduralSky::FACE_DOWN]
-		);
-
-		Ogre::DataStreamPtr stream(new Ogre::MemoryDataStream(script, strlen(script) + 1));
-		if (Ogre::MaterialManager::getSingleton().resourceExists("rbxproceduralsky")) {
-			Ogre::MaterialManager::getSingleton().remove("rbxproceduralsky");
-		}
-		Ogre::MaterialManager::getSingleton().parseScript(stream, "General");
-
-		Ogre::RbxSceneManager* sceneManager = static_cast<Ogre::RbxSceneManager*>(engine->m_sceneManager);
-		sceneManager->m_skyFolder = RBX::Sky::assetFolder();
-		engine->m_sceneManager->setSkyBox(
-			true,
-			"rbxproceduralsky",
-			Ogre::RbxSky::SKYBOX_DISTANCE,
-			true,
-			Ogre::Quaternion::IDENTITY,
-			Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
-		);
-
-		if (!sceneManager->m_sky.isNull()) {
-			sceneManager->m_sky->setSunAngularSize(proceduralSky->sunAngularDiameterDegrees());
-		}
-	}
-	catch (Ogre::Exception& e) {
-		Ogre::LogManager::getSingleton().logMessage(
-			std::string("RBX error in procedural skybox: ") + e.what()
-		);
-	}
-}
-
-void View::updateLighting(void* rd)
-{
-	if (!lightingValid) {
-		Ogre::VisualEngine* engine = static_cast<Ogre::VisualEngine*>(rd);
-		Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
-
-		if (lighting->isSkySuppressed()) {
-			engine->m_sceneManager->setSkyBox(
-				false,
-				"",
-				5000.0f,
-				true,
-				Ogre::Quaternion::IDENTITY,
-				Ogre::ResourceGroupManager::DEFAULT_RESOURCE_GROUP_NAME
-			);
-		}
-		else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
-			const G3D::Vector3 sunDir = currentSunDir(lighting);
-			if (!m_skyBoxValid || !m_hasProceduralSunDir ||
-				sunMovedEnough(m_lastProceduralSunDir, sunDir, kCosBakeSunMove)) {
-				loadProceduralSkyBox(rd, proceduralSky, sunDir);
-				m_lastProceduralSunDir = sunDir;
-				m_hasProceduralSunDir = true;
-				m_skyBoxValid = true;
-			}
-		}
-		else if (!m_skyBoxValid) {
-			try {
-				loadSkyBox(rd);
-				m_skyBoxValid = true;
-			}
-			catch (G3D::GImage::Error& e) {
-				StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box. %s", e.reason.c_str());
-			}
-			catch (...) {
-				StandardOut::singleton()->print(MESSAGE_ERROR, "Failed to load sky box");
-			}
-		}
-
-		renderLibScene->presetLighting(
-			G3D::ReferenceCountedPointer<G3D::Sky>(),
-			lighting->getSkyParameters(),
-			lighting->getAmbientTop(),
-			lighting->getAmbientBottom()
-		);
-		G3D::Color4 clearColor = lighting->getClearColor();
-		renderLibScene->colorClearValue = clearColor;
-		static_cast<Ogre::RbxSceneManager*>(engine->m_sceneManager)
-			->m_sky->update(engine, lighting->getSkyParameters());
-		lightingValid = true;
-	}
-}
-
 void View::setRenderer(RBX::Graphics::Renderer* value)
 {
 	renderer = value;
@@ -665,9 +352,12 @@ void View::loadSkyBoxGL()
 	std::string skyFolder =
 		ContentProvider::singleton().getAssetFile("Sky") + (char) std::filesystem::path::preferred_separator;
 	std::string fallback[6] = {
-		skyFolder + "null_plainsky512_bk.jpg", skyFolder + "null_plainsky512_ft.jpg",
-		skyFolder + "null_plainsky512_lf.jpg", skyFolder + "null_plainsky512_rt.jpg",
-		skyFolder + "null_plainsky512_up.jpg", skyFolder + "null_plainsky512_dn.jpg",
+		skyFolder + "null_plainsky512_bk.jpg",
+		skyFolder + "null_plainsky512_ft.jpg",
+		skyFolder + "null_plainsky512_lf.jpg",
+		skyFolder + "null_plainsky512_rt.jpg",
+		skyFolder + "null_plainsky512_up.jpg",
+		skyFolder + "null_plainsky512_dn.jpg",
 	};
 
 	std::string files[6];
@@ -730,7 +420,9 @@ void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::
 	proceduralSky->renderFaces(pixels.data(), size, sunDir);
 	for (int face = 0; face < RBX::ProceduralSky::FACE_COUNT; ++face) {
 		flipRgbFace(
-			pixels.data() + faceBytes * face, size, face <= RBX::ProceduralSky::FACE_RIGHT,
+			pixels.data() + faceBytes * face,
+			size,
+			face <= RBX::ProceduralSky::FACE_RIGHT,
 			face == RBX::ProceduralSky::FACE_UP
 		);
 	}
@@ -778,8 +470,7 @@ void View::updateLightingGL()
 	}
 	else if (RBX::ProceduralSky* proceduralSky = dynamic_cast<RBX::ProceduralSky*>(lighting->sky.get())) {
 		const G3D::Vector3 sunDir = currentSunDir(lighting);
-		const bool skyStale =
-			!m_hasSkySunDir || sunMovedEnough(m_lastSkySunDir, sunDir, kCosSkySunMove);
+		const bool skyStale = !m_hasSkySunDir || sunMovedEnough(m_lastSkySunDir, sunDir, kCosSkySunMove);
 		if (!m_skyBoxValid || skyStale) {
 			loadProceduralSkyBoxGL(proceduralSky, sunDir);
 		}
@@ -798,34 +489,39 @@ void View::updateLightingGL()
 	}
 
 	renderLibScene->presetLighting(
-		G3D::ReferenceCountedPointer<G3D::Sky>(), lighting->getSkyParameters(), lighting->getAmbientTop(),
+		G3D::ReferenceCountedPointer<G3D::Sky>(),
+		lighting->getSkyParameters(),
+		lighting->getAmbientTop(),
 		lighting->getAmbientBottom()
 	);
 	renderLibScene->colorClearValue = lighting->getClearColor();
 	const CRenderSettings& settings = CRenderSettings::singleton();
-	renderLibScene->setShadowSettings(
-		lighting->getShadowsEnabled() && RBX::ViewBase::getShadowsEnabled(), settings.getShadowMapSize(),
-		settings.getShadowBias(),
-		settings.getShadowDistance(), settings.getShadowFrustumFit(), settings.getShadowTexelSnap(),
-		settings.getShadowPcfQuality(), settings.getShadowBetterBias(), settings.getShadowSlopeBias(),
-		settings.getShadowNormalBias(), settings.getShadowCascadeCount(),
-		toGraphicsShadowTechnique(settings.getShadowTechnique())
-	);
+	RenderNew::ShadowSettings shadowSettings;
+	shadowSettings.enabled = lighting->getShadowsEnabled() && RBX::ViewBase::getShadowsEnabled();
+	shadowSettings.mapSize = settings.getShadowMapSize();
+	shadowSettings.bias = settings.getShadowBias();
+	shadowSettings.distance = settings.getShadowDistance();
+	shadowSettings.frustumFit = settings.getShadowFrustumFit();
+	shadowSettings.texelSnap = settings.getShadowTexelSnap();
+	shadowSettings.pcfQuality = settings.getShadowPcfQuality();
+	shadowSettings.betterBias = settings.getShadowBetterBias();
+	shadowSettings.slopeBias = settings.getShadowSlopeBias();
+	shadowSettings.normalBias = settings.getShadowNormalBias();
+	shadowSettings.cascadeCount = settings.getShadowCascadeCount();
+	shadowSettings.technique = toGraphicsShadowTechnique(settings.getShadowTechnique());
+	renderLibScene->setShadowSettings(shadowSettings);
 	lightingValid = true;
 }
 
 void View::render(void* rd)
 {
+	(void) rd;
 	collectLocalLights(dataModel.get(), renderLibScene.get());
-
-	if (renderer) {
-		updateLightingGL();
-		renderLibScene->renderGL(renderer, dataModel->getWorkspace()->getGCamera());
+	updateLightingGL();
+	if (!renderer) {
 		return;
 	}
-
-	updateLighting(rd);
-	renderLibScene->render(static_cast<G3D::RenderDevice*>(rd), dataModel->getWorkspace()->getGCamera());
+	renderLibScene->renderGL(renderer, dataModel->getWorkspace()->getGCamera());
 }
 
 View::View(std::shared_ptr<DataModel> dataModel)
@@ -843,9 +539,7 @@ View::View(std::shared_ptr<DataModel> dataModel)
 		lighting, [this](bool updateSkybox) { invalidateLighting(updateSkybox); }, 10
 	);
 	renderSettingsChangedConnection = Instance::event_propertyChanged.connect(
-		&CRenderSettings::singleton(),
-		[this](const Reflection::PropertyDescriptor*) { invalidateLighting(false); },
-		10
+		&CRenderSettings::singleton(), [this](const Reflection::PropertyDescriptor*) { invalidateLighting(false); }, 10
 	);
 
 	dataModel->getWorkspace()->visitDescendents([this](const std::shared_ptr<Instance>& descendent) {

@@ -21,7 +21,6 @@ jobs:
             -not -path 'Client/App/lua-5.1.1/*' \
             -not -path 'Client/Network/raknet30/*' \
             -not -path 'Client/Rendering/g3d/*' \
-            -not -path 'Client/Rendering/OgreSDK/*' \
             -not -path 'Client/win/Scintilla*' | xargs -r \
           pipx run "clang-format>=22,<23" \
             --style=file \
@@ -98,7 +97,7 @@ jobs:
           New-Item -ItemType Directory -Force build/dist/openrbx/RBXGS | Out-Null
           Copy-Item build/WebService.exe, build/WebService.pdb, build/OpenAL32.dll, build/3rdparty/GLU32.DLL, build/3rdparty/mesa-build/install/bin/opengl32.dll, build/3rdparty/mesa-build/install/bin/libgallium_wgl.dll, build/3rdparty/mesa-build/install/bin/libEGL.dll build/dist/openrbx/RBXGS
           New-Item -ItemType Directory -Force build/dist/openrbx/Roblox | Out-Null
-          Copy-Item build/Roblox.exe, build/Roblox.pdb, build/AppSettings.xml, build/ReflectionMetadata.xml, build/copyrights.txt, build/OpenAL32.dll, build/rgmain.dll, build/rgpar.dll, build/rggl.dll, build/rgdx.dll, build/Qt6Core.dll, build/Qt6Gui.dll, build/Qt6Widgets.dll, build/Qt6Core5Compat.dll build/dist/openrbx/Roblox
+          Copy-Item build/Roblox.exe, build/Roblox.pdb, build/AppSettings.xml, build/ReflectionMetadata.xml, build/copyrights.txt, build/OpenAL32.dll, build/Qt6Core.dll, build/Qt6Gui.dll, build/Qt6Widgets.dll, build/Qt6Core5Compat.dll build/dist/openrbx/Roblox
           Copy-Item -Recurse build/platforms, build/imageformats, build/styles build/dist/openrbx/Roblox
           Compress-Archive -Path build/dist/openrbx/* -DestinationPath build/dist/openrbx-${{ matrix.package }}.zip
 
@@ -153,7 +152,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p build/dist/openrbx/Roblox build/dist/openrbx/RBXGS
-          cp build/Roblox build/rgmain.so build/rggl.so build/rgpar.so build/libopenal.so.1 build/AppSettings.xml build/ReflectionMetadata.xml build/copyrights.txt build/dist/openrbx/Roblox
+          cp build/Roblox build/libopenal.so.1 build/AppSettings.xml build/ReflectionMetadata.xml build/copyrights.txt build/dist/openrbx/Roblox
           cp -r build/lib build/plugins build/dist/openrbx/Roblox
           cp build/WebService build/libopenal.so.1 build/dist/openrbx/RBXGS
           tar -C build/dist/openrbx -czf build/dist/openrbx-linux64.tar.gz Roblox RBXGS

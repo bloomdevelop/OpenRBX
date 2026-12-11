@@ -10,8 +10,6 @@
 #include "util/RunStateOwner.h"
 #include "v8datamodel/Stats.h"
 
-#include <GLG3D/GWindow.h>
-#include <GLG3D/RenderDevice.h>
 #include <QWidget>
 #include <memory>
 #include <mutex>
@@ -19,10 +17,6 @@
 class CWorkspace;
 class QTimer;
 class RenderStats;
-
-namespace Ogre {
-class VisualEngine;
-}
 
 namespace RBX {
 class DataModel;
@@ -42,20 +36,13 @@ public:
 	void resizeRbxGfx(int cx, int cy);
 	void buildGui();
 	void setActive(bool active);
-	void createRenderDevice(G3D::GWindow* window);
-	void destroyRenderDevice();
 	void destroyGraphics();
 	void swapBuffers();
 	void applyThrottle();
 	void createRbxGfx(int cx, int cy);
-	void createG3D(int width, int height);
-	void resizeG3D(int cx, int cy);
-	void createG3DView();
-	void renderG3D(bool draw2d);
 	void renderRbxGfx(bool draw2d);
 	void render(bool draw2d);
 	bool paintRbxGfx();
-	bool paintG3D();
 	void setWorkspace(CWorkspace* workspace);
 
 	void InvalidateRunView() override;
@@ -111,7 +98,6 @@ private:
 	};
 
 	CRenderSettings::GraphicsMode m_graphicsMode;
-	int m_fallbackCount;
 	std::shared_ptr<RenderStatsItem> m_renderStatsItem;
 	CWorkspace* m_workspace;
 	std::shared_ptr<RBX::DataModel> m_dataModel;
@@ -123,12 +109,9 @@ private:
 	bool m_swapImmediately;
 	double m_throttle;
 	std::unique_ptr<RBX::Profiling::CodeProfiler> m_profiler;
-	G3D::GWindow* m_glWindow;
-	std::unique_ptr<G3D::RenderDevice> m_renderDevice;
 	std::unique_ptr<RBX::ViewBase> m_view;
 	std::unique_ptr<RBX::Adorn> m_adorn;
-	Ogre::VisualEngine* m_visualEngine;
-	std::unique_ptr<RBX::Graphics::Renderer> m_glRenderer;
+	std::unique_ptr<RBX::Graphics::Renderer> m_renderer;
 	bool m_created;
 #ifndef _WIN32
 	QTimer* m_frameTimer = nullptr;

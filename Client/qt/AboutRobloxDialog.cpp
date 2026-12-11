@@ -3,7 +3,8 @@
 #include "Roblox.h"
 
 #include <G3D/System.h>
-#include <GLG3D/GLCaps.h>
+#include <GL/gl.h>
+#include <QOpenGLContext>
 #include <string>
 
 static const unsigned aboutTemplateId = 117;
@@ -24,11 +25,23 @@ void CAboutRobloxDialog::OnDocumentComplete()
 	G3D::System::describeSystem(systemInfo);
 	setElementHtml("systemInfo", QString::fromStdString(systemInfo));
 
-	if (glGetString(GL_VENDOR) != nullptr) {
-		setElementHtml("glVersion", QString::fromStdString(G3D::GLCaps::glVersion()));
-		setElementHtml("driverVersion", QString::fromStdString(G3D::GLCaps::driverVersion()));
-		setElementHtml("vendor", QString::fromStdString(G3D::GLCaps::vendor()));
-		setElementHtml("renderer", QString::fromStdString(G3D::GLCaps::renderer()));
+	const QOpenGLContext* glContext = QOpenGLContext::currentContext();
+	if (glContext && glContext->isValid()) {
+		auto glString = [](GLenum name) -> std::string {
+			const char* value = reinterpret_cast<const char*>(glGetString(name));
+			return value ? std::string(value) : std::string();
+		};
+		const std::string vendor = glString(GL_VENDOR);
+		const std::string renderer = glString(GL_RENDERER);
+		if (!vendor.empty() && !renderer.empty()) {
+			setElementHtml("glVersion", QString::fromStdString(glString(GL_VERSION)));
+			setElementHtml("driverVersion", QString::fromStdString(renderer));
+			setElementHtml("vendor", QString::fromStdString(vendor));
+			setElementHtml("renderer", QString::fromStdString(renderer));
+		}
+		else {
+			hideElement("glInfo");
+		}
 	}
 	else {
 		hideElement("glInfo");

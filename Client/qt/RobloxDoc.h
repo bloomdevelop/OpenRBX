@@ -81,6 +81,7 @@ public:
 
 private:
 	void createWorkspace();
+	void stopRemotePlay();
 	void bindOwnedVerb(unsigned id, RBX::Verb* verb);
 
 	void executeCommandLine();

@@ -8,7 +8,6 @@
 #include <G3D/ReferenceCount.h>
 #include <GLG3D/RenderDevice.h>
 #include <GLG3D/Texture.h>
-#include <OgreMaterial.h>
 
 namespace RBX::RenderNew {
 
@@ -26,7 +25,6 @@ public:
 		float mShiny;
 		float mReflect;
 		float mTransparent;
-		mutable Ogre::MaterialPtr m_ogreMaterial;
 
 		Level(
 			TextureProxyRef baseTexture,
@@ -43,24 +41,7 @@ public:
 		Level();
 		~Level();
 
-		G3D::TextureRef baseTexture(G3D::RenderDevice* rd) const
-		{
-			if (mBaseTexture.isNull()) {
-				return nullptr;
-			}
-
-			return mBaseTexture->resolve(rd);
-		}
-
 		void setBaseTexture(TextureProxyRef baseTexture);
-		G3D::TextureRef matte(G3D::RenderDevice* rd) const
-		{
-			if (mMatte.isNull()) {
-				return nullptr;
-			}
-
-			return mMatte->resolve(rd);
-		}
 
 		const G3D::Color3& color() const { return mColor; }
 
@@ -71,8 +52,6 @@ public:
 		float reflect() const { return mReflect; }
 
 		float transparent() const { return mTransparent; }
-
-		void configureRenderDevice(G3D::RenderDevice* renderDevice) const;
 
 		friend class Material;
 		friend class RenderScene;

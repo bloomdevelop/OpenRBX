@@ -269,7 +269,7 @@ private:
 	QLabel* m_commandLineLabel = nullptr;
 	QComboBox* m_commandLine = nullptr;
 	QToolButton* m_fillColorButton = nullptr;
-	QLabel* m_indicators[5] = {};
+	QLabel* m_indicators[3] = {};
 	std::map<PaneId, Qt::DockWidgetArea> m_paneAreas;
 	int m_claimedCorners = 0;
 	View* m_activeView = nullptr;

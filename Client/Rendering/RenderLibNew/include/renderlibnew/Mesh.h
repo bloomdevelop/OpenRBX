@@ -9,7 +9,6 @@
 #include <G3D/Vector3.h>
 #include <GLG3D/RenderDevice.h>
 #include <GLG3D/VAR.h>
-#include <OgreMesh.h>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -21,11 +20,6 @@ namespace RBX::Graphics {
 class Renderer;
 class Mesh;
 } // namespace RBX::Graphics
-
-namespace Ogre {
-class RbxSubMesh;
-class VisualEngine;
-} // namespace Ogre
 
 namespace RBX::RenderNew {
 
@@ -43,25 +37,15 @@ public:
 	public:
 		G3D::Array<IndexType> indexArray;
 		G3D::RenderDevice::Primitive primitive;
-		bool m_subMeshDirty;
-		int m_sharedSubMeshIndex;
-		Ogre::SubMesh* m_subMesh;
 		std::shared_ptr<RBX::Graphics::Mesh> m_glMesh;
 		bool m_glMeshDirty;
 
 		Level();
 
-		Level(G3D::RenderDevice::Primitive primitive)
-			: primitive(primitive), m_subMeshDirty(true), m_sharedSubMeshIndex(-1), m_subMesh(nullptr),
-			  m_glMeshDirty(true)
-		{
-		}
+		Level(G3D::RenderDevice::Primitive primitive) : primitive(primitive), m_glMeshDirty(true) {}
 
 		~Level() override;
 
-		void releaseSubMesh();
-		void makeHWSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box);
-		void makeSubMesh(Ogre::VisualEngine* engine, Ogre::AxisAlignedBox& box);
 		std::shared_ptr<RBX::Graphics::Mesh> getGLMesh(RBX::Graphics::Renderer* renderer);
 	};
 
@@ -123,15 +107,9 @@ protected:
 
 	std::vector<unsigned short> m_shadowIndices;
 	std::vector<G3D::Vector3> m_shadowVertices;
-	Ogre::RbxSubMesh* m_shadowSubMesh;
 
 public:
 	int m_meshType;
-
-	static Ogre::MeshPtr sharedMesh;
-
-	static void updateSharedMesh(Ogre::VisualEngine* engine);
-	void makeShadowSubMesh(Ogre::VisualEngine* engine);
 
 	static G3D::ReferenceCountedPointer<Mesh> aggregate(
 		const std::vector<G3D::ReferenceCountedPointer<Chunk>>& chunkArray,
@@ -159,6 +137,7 @@ public:
 	const LevelRef detailLevel(float detail) const;
 
 	static void flushVAR();
+	void invalidateGLMeshes();
 };
 
 } // namespace RBX::RenderNew

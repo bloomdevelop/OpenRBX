@@ -1,8 +1,5 @@
 #include "renderlibnew/Material.h"
 
-#include <OgreLogManager.h>
-#include <OgreMaterialManager.h>
-
 namespace RBX::RenderNew {
 
 bool Material::veryTransparent() const
@@ -11,8 +8,7 @@ bool Material::veryTransparent() const
 }
 
 Material::Level::Level()
-	: emptyLevel(true), mColor(G3D::Color3::white()), mSpecular(0), mShiny(0), mReflect(0), mTransparent(0),
-	  m_ogreMaterial(nullptr)
+	: emptyLevel(true), mColor(G3D::Color3::white()), mSpecular(0), mShiny(0), mReflect(0), mTransparent(0)
 {
 }
 
@@ -20,29 +16,14 @@ Material::Level::Level(
 	TextureProxyRef baseTexture, G3D::Color3 color, float specular, float shiny, float reflect, float transparent
 )
 	: emptyLevel(false), mBaseTexture(baseTexture), mColor(color), mSpecular(specular), mShiny(shiny),
-	  mReflect(reflect), mTransparent(transparent), m_ogreMaterial(nullptr)
+	  mReflect(reflect), mTransparent(transparent)
 {
 	if (!baseTexture.isNull()) {
 		mMatte = baseTexture->alphaOnlyVersion();
 	}
 }
 
-Material::Level::~Level()
-{
-	if (!m_ogreMaterial.isNull()) {
-		std::string name = m_ogreMaterial->getName();
-		Ogre::MaterialManager::getSingleton().remove(m_ogreMaterial->getHandle());
-		Ogre::LogManager::getSingleton().logMessage("RBX removed " + name);
-	}
-}
-
-void Material::Level::configureRenderDevice(G3D::RenderDevice* renderDevice) const
-{
-	renderDevice->setColor(mColor);
-	renderDevice->setSpecularCoefficient(mSpecular);
-	renderDevice->setShininess(mShiny);
-	renderDevice->setTexture(0, baseTexture(renderDevice));
-}
+Material::Level::~Level() = default;
 
 Material::~Material() = default;
 

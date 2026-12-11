@@ -1,10 +1,11 @@
 #include "RenderSettings.h"
 
 #include "ViewBase.h"
-#include "renderlib/AggregatingSceneManager.h"
 
 #include <GLG3D/DXCaps.h>
 #include <algorithm>
+
+static int aggregateSize = 1;
 
 const float defaultMinShadingQuality = 20.0f;
 const float defaultMaxShadingQuality = 20.0f;
@@ -162,7 +163,7 @@ G3D::Vector2int16 CRenderSettings::getWindowSize() const
 
 int CRenderSettings::getAggregateSize() const
 {
-	return RBX::Render::AggregatingSceneManager::aggregationSize;
+	return aggregateSize;
 }
 
 template <>
@@ -179,15 +180,20 @@ RBX::Reflection::EnumDesc<CRenderSettings::GraphicsMode>::EnumDesc()
 	: EnumDescriptor("GraphicsMode", typeid(CRenderSettings::GraphicsMode))
 {
 	addPair(CRenderSettings::c_graphicsModeAutomatic, "Automatic");
-	addPair(CRenderSettings::c_graphicsModeOpenGLStable, "OpenGL stable");
+	addPair(CRenderSettings::c_graphicsModeOpenGLStable, "OpenGL (legacy stable)");
 #ifdef _WIN32
-	addPair(CRenderSettings::c_graphicsModeDirect3D, "Direct3D experimental");
+	addPair(CRenderSettings::c_graphicsModeDirect3D, "Direct3D (legacy)");
 #endif
-	addPair(CRenderSettings::c_graphicsModeOpenGL, "OpenGL experimental");
-	addPair(CRenderSettings::c_graphicsModeOpenGLNew, "OpenGL (new renderer)");
+	addPair(CRenderSettings::c_graphicsModeOpenGL, "OpenGL (legacy experimental)");
+	addPair(CRenderSettings::c_graphicsModeOpenGLNew, "OpenGL");
+	addPair(CRenderSettings::c_graphicsModeGLES, "OpenGL ES 3");
+	addPair(CRenderSettings::c_graphicsModeVulkan, "Vulkan (fallback: OpenGL)");
 	addPair(CRenderSettings::c_graphicsModeNoGraphics, "No Graphics");
+	addLegacyName("OpenGL (new renderer)", CRenderSettings::c_graphicsModeOpenGLNew);
+	addLegacyName("OpenGL stable", CRenderSettings::c_graphicsModeOpenGLStable);
+	addLegacyName("OpenGL experimental", CRenderSettings::c_graphicsModeOpenGL);
+	addLegacyName("Direct3D experimental", CRenderSettings::c_graphicsModeDirect3D);
 }
-
 template <>
 RBX::Reflection::EnumDesc<CRenderSettings::FrameRateManagerMode>::EnumDesc()
 	: EnumDescriptor("Framerate Manager", typeid(CRenderSettings::FrameRateManagerMode))
@@ -241,12 +247,11 @@ CRenderSettings::CRenderSettings()
 	  m_maxShadingQuality(defaultMaxShadingQuality), m_minMeshDetail(defaultMinMeshDetail),
 	  m_maxMeshDetail(defaultMaxMeshDetail), m_delaySwapBuffer(true), m_fullscreenSize(defaultFullscreenSize()),
 	  m_windowSize(defaultWindowSize), m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024),
-	  m_shadowBias(0.0005f), m_shadowDistance(200.0f),
-	  m_shadowFrustumFit(true), m_shadowTexelSnap(true), m_shadowPcfQuality(2), m_shadowBetterBias(true),
-	  m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f), m_shadowCascadeCount(4)
+	  m_shadowBias(0.0005f), m_shadowDistance(200.0f), m_shadowFrustumFit(true), m_shadowTexelSnap(true),
+	  m_shadowPcfQuality(2), m_shadowBetterBias(true), m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f),
+	  m_shadowCascadeCount(4)
 {
 	setName("Rendering");
-	RBX::Render::AggregatingSceneManager::aggregationSize = 1;
 }
 
 void CRenderSettings::setAASamples(AASamples value)
@@ -322,8 +327,8 @@ void CRenderSettings::setMaxMeshDetail(float value)
 void CRenderSettings::setAggregateSize(int value)
 {
 	int size = std::min(1000, std::max(1, value));
-	if (size != RBX::Render::AggregatingSceneManager::aggregationSize) {
-		RBX::Render::AggregatingSceneManager::aggregationSize = size;
+	if (size != aggregateSize) {
+		aggregateSize = size;
 		raisePropertyChanged(prop_AggregateSize);
 	}
 }

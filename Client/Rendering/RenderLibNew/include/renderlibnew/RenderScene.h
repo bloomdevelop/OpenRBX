@@ -13,11 +13,9 @@
 #include <GLG3D/Sky.h>
 #include <GLG3D/VAR.h>
 #include <GLG3D/VARArea.h>
-#include <OgreMaterial.h>
+#include <rbxgraphics/GraphicsTypes.h>
 #include <utility>
 #include <vector>
-#include <OgreMesh.h>
-#include <rbxgraphics/GraphicsTypes.h>
 
 namespace G3D {
 class RenderDevice;
@@ -27,25 +25,31 @@ namespace RBX::Graphics {
 class Renderer;
 } // namespace RBX::Graphics
 
-namespace Ogre {
-class RbxEntity;
-class RbxSceneNode;
-class VisualEngine;
-} // namespace Ogre
-
 namespace RBX::RenderNew {
 
 class Chunk;
+
+struct ShadowSettings
+{
+	bool enabled = true;
+	int mapSize = 2048;
+	float bias = 0.0005f;
+	float distance = 200.0f;
+	bool frustumFit = true;
+	bool texelSnap = true;
+	int pcfQuality = 2;
+	bool betterBias = true;
+	float slopeBias = 0.001f;
+	float normalBias = 0.05f;
+	int cascadeCount = 4;
+	RBX::Graphics::ShadowTechnique technique = RBX::Graphics::ShadowTechnique::ShadowMap;
+};
 
 class RenderScene
 {
 	friend class SceneManager;
 
 private:
-	Ogre::RbxSceneNode* m_rootNode;
-	Ogre::RbxEntity* m_entity;
-	Ogre::MaterialPtr m_baseWhite;
-	Ogre::MeshPtr m_dummyMesh;
 	G3D::Array<RenderSurface> proxyArray;
 	G3D::Array<RenderSurface*> diffuseProxyArray;
 	G3D::Array<RenderSurface*> reflectProxyArray;
@@ -62,18 +66,7 @@ private:
 	bool shadows;
 	float cameraDistance;
 
-	bool glShadowsEnabled = true;
-	RBX::Graphics::ShadowTechnique glShadowTechnique = RBX::Graphics::ShadowTechnique::ShadowMap;
-	int glShadowMapSize = 2048;
-	float glShadowBias = 0.0005f;
-	float glShadowDistance = 200.0f;
-	bool glShadowFrustumFit = true;
-	bool glShadowTexelSnap = true;
-	int glShadowPcfQuality = 2;
-	bool glShadowBetterBias = true;
-	float glShadowSlopeBias = 0.001f;
-	float glShadowNormalBias = 0.05f;
-	int glShadowCascadeCount = 4;
+	ShadowSettings shadowSettings;
 	float glSunAngularSize = 21.0f;
 	// Part-local lights for the next frame, collected by the view from
 	// PointLight/SpotLight/SurfaceLight instances. Collected per frame
@@ -96,11 +89,8 @@ public:
 	RenderScene();
 	~RenderScene();
 
-	void updateLights(Ogre::VisualEngine* engine, bool useAllLightsInUnshadowedPass);
 	void setThrottle(float t, float m, bool s, float c);
-	void setShadowSettings(bool enabled, int mapSize, float bias, float distance, bool frustumFit,
-		bool texelSnap, int pcfQuality, bool betterBias, float slopeBias, float normalBias, int cascadeCount,
-		RBX::Graphics::ShadowTechnique technique = RBX::Graphics::ShadowTechnique::ShadowMap);
+	void setShadowSettings(const ShadowSettings& settings);
 	void setSunAngularSize(float degrees) { glSunAngularSize = degrees; }
 	void setLocalLights(std::vector<RBX::Graphics::LocalLight> lights) { localLights = std::move(lights); }
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
@@ -114,7 +104,6 @@ public:
 	float getShadingQuality() const { return shadingQuality; }
 	float getMeshDetail() const { return meshDetail; }
 
-	void render(G3D::RenderDevice* rd, const G3D::GCamera& camera);
 	void renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera& camera);
 };
 
