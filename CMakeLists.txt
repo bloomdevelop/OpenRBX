@@ -79,6 +79,14 @@ if (NOT WIN32)
   find_package(Threads REQUIRED)
   find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
   find_package(X11 REQUIRED)
+  set(OPENRBX_EGL_LIBRARIES OpenGL::EGL)
+else()
+  # Mesa is built as part of the third-party tree and exports ANGLE-compatible
+  # EGL/GLES import libraries used by the GLES backend.
+  set(OPENRBX_EGL_LIBRARIES
+    "${CMAKE_BINARY_DIR}/3rdparty/mesa-build/install/lib/libEGL.lib"
+    "${CMAKE_BINARY_DIR}/3rdparty/mesa-build/install/lib/libGLESv2.lib"
+  )
 endif()
 set(OPENRBX_RUNTIME_OUTPUTS)
 foreach(file ${OPENRBX_RUNTIME_FILES})
@@ -391,20 +399,9 @@ set(OPENRBX_NETWORK_CLIENT_SOURCES
   Client/Network/raknet30/Source/CheckSum.cpp
   Client/Network/raknet30/Source/SimpleMutex.cpp
 )
-set(OPENRBX_RBXVIEW_SOURCES
-  Client/RbxView/BevelMesh.cpp
-  Client/RbxView/BrickMesh.cpp
-  Client/RbxView/CylinderMesh.cpp
-  Client/RbxView/FileMesh.cpp
-  Client/RbxView/HeadMesh.cpp
-  Client/RbxView/MaterialFactory.cpp
-  Client/RbxView/PBBMesh.cpp
-  Client/RbxView/QuadVolume.cpp
-  Client/RbxView/SphereMesh.cpp
-  Client/RbxView/TorsoMesh.cpp
-  Client/RbxView/View.cpp
-  Client/RbxView/WedgeMesh.cpp
-  Client/RbxView/Part.cpp
+set(OPENRBX_RENDERLIBNEW_INCLUDE_DIRS
+  "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLibNew"
+  "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLibNew/include"
 )
 set(OPENRBX_RBXVIEWNEW_SOURCES
   Client/Rendering/RenderLibNew/BevelMesh.cpp
@@ -432,41 +429,16 @@ set(OPENRBX_RENDERLIBNEW_SOURCES
   Client/Rendering/RenderLibNew/TextureProxy.cpp
 )
 set(OPENRBX_RENDERLIB_SOURCES
-  Client/Rendering/RenderLib/AggregatingSceneManager.cpp
-  Client/Rendering/RenderLib/Chunk.cpp
-  Client/Rendering/RenderLib/Clusterer.cpp
-  Client/Rendering/RenderLib/DepthBlur.cpp
-  Client/Rendering/RenderLib/EffectSettings.cpp
-  Client/Rendering/RenderLib/Material.cpp
-  Client/Rendering/RenderLib/Mesh.cpp
   Client/Rendering/RenderLib/Profiler.cpp
-  Client/Rendering/RenderLib/RenderScene.cpp
   Client/Rendering/RenderLib/RenderStats.cpp
-  Client/Rendering/RenderLib/RenderSurface.cpp
-  Client/Rendering/RenderLib/TextureProxy.cpp
 )
 set(OPENRBX_APPDRAW_RBXGFX_SOURCES
   Client/Rendering/AppDraw/AdornGL.cpp
-  Client/Rendering/AppDraw/AdornRbxGfx.cpp
-)
-set(OPENRBX_APPDRAW_CLIENT_SOURCES
-  Client/Rendering/AppDraw/RbxEntity.cpp
-  Client/Rendering/AppDraw/RbxFont.cpp
-  Client/Rendering/AppDraw/RbxSceneManager.cpp
-  Client/Rendering/AppDraw/RbxSceneNode.cpp
-  Client/Rendering/AppDraw/RbxSky.cpp
-  Client/Rendering/AppDraw/RbxSubEntity.cpp
-  Client/Rendering/AppDraw/TwoDManager.cpp
-  Client/Rendering/AppDraw/Quadric.cpp
-  Client/Rendering/AppDraw/VisualEngine.cpp
 )
 
 set(OPENRBX_APPDRAW_SOURCES
-  Client/Rendering/AppDraw/AdornG3D.cpp
   Client/Rendering/AppDraw/Draw.cpp
   Client/Rendering/AppDraw/DrawAdorn.cpp
-  Client/Rendering/AppDraw/DrawPrimitives.cpp
-  Client/Rendering/AppDraw/Fonts.cpp
   Client/Rendering/AppDraw/HitTest.cpp
   Client/Rendering/AppDraw/Textures.cpp
 )
@@ -475,12 +447,14 @@ set(OPENRBX_GRAPHICS_SOURCES
   Client/Rendering/Graphics/GLContext.cpp
   Client/Rendering/Graphics/GLFunctions.cpp
   Client/Rendering/Graphics/GLRenderer.cpp
+  Client/Rendering/Graphics/RendererFactory.cpp
+  Client/Rendering/Graphics/Vulkan/VulkanLoader.cpp
+  Client/Rendering/Graphics/Vulkan/VulkanRenderer.cpp
 )
 
 set(OPENRBX_ENGINE_INCLUDE_DIRS
   "${PROJECT_SOURCE_DIR}/Client/App/include"
   "${PROJECT_SOURCE_DIR}/Client/Network/include"
-  "${PROJECT_SOURCE_DIR}/Client/RbxView/include"
   "${PROJECT_SOURCE_DIR}/Client/RbxViewBase"
   "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLib/include"
   "${PROJECT_SOURCE_DIR}/Client/Rendering/AppDraw/include"
@@ -600,10 +574,6 @@ if (WIN32)
   list(REMOVE_ITEM OPENRBX_ENGINE_LIBRARIES network_client)
 endif()
 
-add_engine_library(rbxview
-  DEFINITIONS _RELEASE
-  SOURCES ${OPENRBX_RBXVIEW_SOURCES}
-)
 
 add_engine_library(appdraw
   DEFINITIONS _RELEASE
@@ -620,7 +590,15 @@ add_engine_library(rbxgraphics
 if (TARGET rbxgraphics)
   target_include_directories(rbxgraphics PRIVATE
     "${PROJECT_SOURCE_DIR}/3rdparty/glu/include"
+    "${PROJECT_SOURCE_DIR}/3rdparty/vulkan-headers/include"
+    "${PROJECT_SOURCE_DIR}/Client/Rendering/Graphics"
   )
+  if (WIN32)
+    target_include_directories(rbxgraphics PRIVATE
+      "${PROJECT_SOURCE_DIR}/3rdparty/mesa/include"
+      "${CMAKE_BINARY_DIR}/3rdparty/mesa-build/install/include"
+    )
+  endif()
 endif()
 
 # The WebService is now the Zig polyform service (SOAP + JSON, job registry)
@@ -649,6 +627,10 @@ endforeach()
 add_library(pfws_engine SHARED
   WebService/polyform_engine.cpp
   WebService/ThumbnailGenerator.cpp
+  # renderlibnew (View.cpp) calls CRenderSettings::singleton(); the ctor
+  # lives in the Client/win app layer, so pfws_engine must compile it in
+  # or dlopen fails with an undefined CRenderSettings symbol.
+  Client/win/RenderSettings.cpp
 )
 openrbx_compile_defaults(pfws_engine)
 set_target_properties(pfws_engine PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES OFF)
@@ -657,16 +639,22 @@ target_compile_definitions(pfws_engine PRIVATE ${OPENRBX_COMMON_DEFINITIONS})
 target_include_directories(pfws_engine PRIVATE
   "${POLYFORM_DIR}/include"
   "${PROJECT_SOURCE_DIR}/WebService"
+  "${PROJECT_SOURCE_DIR}/Client/win"
   ${OPENRBX_ENGINE_INCLUDE_DIRS}
+  ${OPENRBX_RENDERLIBNEW_INCLUDE_DIRS}
   ${OPENRBX_3RDPARTY_INCLUDE_DIRS}
   "${OPENRBX_3RDPARTY}/nlohmann-json/include"
 )
 
 target_link_libraries(pfws_engine PRIVATE
   ${OPENRBX_ENGINE_LIBRARIES}
-  glg3d_egl
+  rbxviewnew
+  renderlibnew
+  appdraw_rbxgfx
+  glg3d
   graphics3d
   glu
+  ${OPENRBX_EGL_LIBRARIES}
   OpenAL::OpenAL
   openmpt
   stb_vorbis
@@ -747,15 +735,6 @@ add_engine_library(appdraw_rbxgfx
   SOURCES ${OPENRBX_APPDRAW_RBXGFX_SOURCES}
 )
 
-add_engine_library(appdraw_client
-  DEFINITIONS _RELEASE
-  SOURCES ${OPENRBX_APPDRAW_CLIENT_SOURCES}
-)
-
-set(OPENRBX_RENDERLIBNEW_INCLUDE_DIRS
-  "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLibNew"
-  "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLibNew/include"
-)
 
 add_engine_library(rbxviewnew
   DEFINITIONS _RELEASE
@@ -766,26 +745,16 @@ add_engine_library(renderlibnew
   SOURCES ${OPENRBX_RENDERLIBNEW_SOURCES}
 )
 
-list(REMOVE_ITEM OPENRBX_ENGINE_LIBRARIES rbxviewnew renderlibnew appdraw_rbxgfx appdraw_client)
-foreach(lib rbxviewnew renderlibnew appdraw_rbxgfx appdraw_client)
+list(REMOVE_ITEM OPENRBX_ENGINE_LIBRARIES rbxviewnew renderlibnew appdraw_rbxgfx)
+foreach(lib rbxviewnew renderlibnew appdraw_rbxgfx)
   if (TARGET ${lib})
-    target_include_directories(${lib} PRIVATE ${OPENRBX_RENDERLIBNEW_INCLUDE_DIRS} "${PROJECT_SOURCE_DIR}/Client/Rendering/OgreSDK/include")
+    target_include_directories(${lib} PRIVATE ${OPENRBX_RENDERLIBNEW_INCLUDE_DIRS} "${PROJECT_SOURCE_DIR}/Client/win")
   endif()
 endforeach()
-# rbxviewnew's View reads the shadow settings from CRenderSettings (Client/win).
-if (TARGET rbxviewnew)
-  target_include_directories(rbxviewnew PRIVATE "${PROJECT_SOURCE_DIR}/Client/win")
-endif()
-if (WIN32)
-  foreach(lib appdraw_rbxgfx appdraw_client)
-    target_include_directories(${lib} PRIVATE "${OPENRBX_3RDPARTY}/Microsoft DirectX SDK (November 2007)/Include")
-  endforeach()
-endif()
 
-set(OPENRBX_OGRE "${PROJECT_SOURCE_DIR}/Client/Rendering/OgreSDK")
 
 set(OPENRBX_CLIENT_ENGINE_LIBRARIES)
-foreach(lib rbxview renderlib rbxviewnew renderlibnew network_client app appdraw_rbxgfx appdraw appdraw_client lua rbxgraphics)
+foreach(lib rbxviewnew renderlibnew network_client app appdraw_rbxgfx appdraw renderlib lua rbxgraphics)
   if (TARGET ${lib})
     list(APPEND OPENRBX_CLIENT_ENGINE_LIBRARIES ${lib})
   endif()
@@ -906,7 +875,6 @@ target_include_directories(roblox PRIVATE
   ${OPENRBX_ENGINE_INCLUDE_DIRS}
   ${OPENRBX_RENDERLIBNEW_INCLUDE_DIRS}
   ${OPENRBX_3RDPARTY_INCLUDE_DIRS}
-  "${OPENRBX_OGRE}/include"
   "${OPENRBX_3RDPARTY}/webview/core/include"
 )
 if (WIN32)
@@ -921,15 +889,12 @@ if (NOT WIN32)
   string(REPLACE ";" "," OPENRBX_CLIENT_LINK_GROUP "${OPENRBX_CLIENT_ENGINE_LIBRARIES}")
   pkg_check_modules(OPENRBX_WEBKIT REQUIRED IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1)
   find_package(Qt6 REQUIRED COMPONENTS XcbQpaPrivate PrintSupport)
-  target_sources(roblox PRIVATE Client/qt/GlxWindow.cpp)
-  add_dependencies(roblox rggl rgpar)
   target_link_libraries(roblox PRIVATE
     PkgConfig::OPENRBX_WEBKIT
     Qt6::Widgets
     Qt6::PrintSupport
     scintilla
     SDL3::SDL3-static
-    rgmain
     "$<LINK_GROUP:RESCAN,${OPENRBX_CLIENT_LINK_GROUP},network>"
     glg3d
     graphics3d
@@ -938,7 +903,7 @@ if (NOT WIN32)
     openmpt
     stb_vorbis
     CURL::libcurl
-    OpenGL::GL
+    ${OPENRBX_EGL_LIBRARIES}
     X11::X11
     X11::Xrandr
     Threads::Threads
@@ -969,13 +934,12 @@ target_link_libraries(roblox PRIVATE
   Qt6::Widgets
   scintilla
   SDL3::SDL3-static
-  rgmain
   ${OPENRBX_CLIENT_ENGINE_LIBRARIES}
   graphics3d
   glg3d
   opengl32
   glu32
-  OpenAL::OpenAL
+  ${OPENRBX_EGL_LIBRARIES}
   openmpt
   stb_vorbis
   CURL::libcurl
