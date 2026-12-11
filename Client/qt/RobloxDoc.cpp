@@ -316,6 +316,8 @@ void CRobloxDoc::insertFromFile()
 
 void CRobloxDoc::deleteContents()
 {
+	stopRemotePlay();
+
 	{
 		RBX::DataModel::Lock lock(dataModel());
 		for (RBX::Verb* verb : m_ownedVerbs) {
@@ -335,6 +337,24 @@ void CRobloxDoc::deleteContents()
 	}
 
 	Document::deleteContents();
+}
+
+void CRobloxDoc::stopRemotePlay()
+{
+	if (!m_remotePlay) {
+		return;
+	}
+
+	// Detach the RunService callback before tearing the session down; an
+	// in-flight tick checks stoppedFlag before applying a snapshot. Keep
+	// m_remotePlay alive until this document is destroyed on the GUI thread
+	// so its QProcess is never torn down from the run thread.
+	if (std::shared_ptr<RBX::DataModel> dataModel = this->dataModel()) {
+		if (RBX::RunService* runService = RBX::ServiceProvider::find<RBX::RunService>(dataModel.get())) {
+			runService->setStepCallback(nullptr);
+		}
+	}
+	m_remotePlay->stop();
 }
 
 CRobloxDoc::~CRobloxDoc() = default;
@@ -794,14 +814,9 @@ void CRobloxDoc::pause()
 
 void CRobloxDoc::reset()
 {
+	stopRemotePlay();
+
 	RBX::DataModel::Lock lock(m_workspace->dataModel());
-	if (m_remotePlay && m_remotePlay->active()) {
-		// Detach the remote step callback before tearing the session
-		// down; an in-flight tick checks `stopped` before applying.
-		RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->setStepCallback(nullptr);
-		m_remotePlay->stop();
-		m_remotePlay.reset();
-	}
 	if (dataModel()->create<RBX::RunService>()->getRunState() != RBX::RS_NORMAL) {
 		RBX::ServiceProvider::create<RBX::RunService>(dataModel().get())->reset();
 
