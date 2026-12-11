@@ -13,7 +13,6 @@ Client/Network/raknet30/** -text
 Client/fmod/** -text
 Client/Rendering/g3d/** -text
 Client/Rendering/Mesa-6.5/** -text
-Client/Rendering/OgreSDK/** -text
 Client/win/ScintillaCtrl.* -text
 Client/win/ScintillaDocView.* -text
 Client/win/AppSettings.xml -text
