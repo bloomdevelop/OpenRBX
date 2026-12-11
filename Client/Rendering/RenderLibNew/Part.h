@@ -67,6 +67,7 @@ protected:
 	virtual void onPropertyChanged(const Reflection::PropertyDescriptor* descriptor);
 
 	G3D::ReferenceCountedPointer<RenderNew::Mesh> getMesh() override;
+	G3D::ReferenceCountedPointer<RenderNew::Mesh> peekMesh() override;
 	const G3D::CoordinateFrame& cframe() override;
 
 private:
