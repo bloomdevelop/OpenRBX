@@ -53,7 +53,7 @@ private:
 	RBX::Graphics::Renderer* renderer = nullptr;
 	std::shared_ptr<RBX::Graphics::Texture> m_skyBoxGL;
 	// Sun directions each baked cubemap was last generated for; rebaked
-	// when the sun has moved enough (Ogre and GL have different resolutions).
+	// when the sun has moved enough; GL rebakes on a different threshold.
 	G3D::Vector3 m_lastProceduralSunDir;
 	bool m_hasProceduralSunDir = false;
 	G3D::Vector3 m_lastSkySunDir;
@@ -77,10 +77,6 @@ private:
 	void onWorkspaceDescendentAdded(std::shared_ptr<Instance> descendent) override;
 	void updateLighting() override;
 	void invalidateLighting(bool updateSkybox) override;
-
-	void loadSkyBox(void* rd);
-	void loadProceduralSkyBox(void* rd, RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir);
-	void updateLighting(void* rd);
 
 	void loadSkyBoxGL();
 	void loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::Vector3& sunDir);

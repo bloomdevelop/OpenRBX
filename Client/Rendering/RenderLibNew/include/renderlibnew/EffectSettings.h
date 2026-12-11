@@ -51,6 +51,7 @@ public:
 	float LODShift() const { return _LODShift; }
 
 	bool applyToneMap() const { return _toneMap; }
+	bool applyDepthBlur() const { return _depthBlur; }
 };
 
 } // namespace RBX::RenderNew
