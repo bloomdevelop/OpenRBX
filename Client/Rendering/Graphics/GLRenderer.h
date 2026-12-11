@@ -2,6 +2,7 @@
 #define RBXGRAPHICS_GLRENDERER_H
 
 #include "GLContext.h"
+#include "GLTypes.h"
 #include "rbxgraphics/Renderer.h"
 
 #include <array>
@@ -9,6 +10,14 @@
 #include <vector>
 
 namespace RBX::Graphics {
+
+/** Shader dialect compiled for the context's client API. */
+enum class ShaderDialect
+{
+	Desktop,
+	GLES2,
+	GLES3,
+};
 
 class GLMesh;
 class GLTexture;
@@ -33,7 +42,7 @@ struct ShadowGeometry
 class GLRenderer : public Renderer
 {
 public:
-	GLRenderer();
+	explicit GLRenderer(RendererBackend backend = RendererBackend::OpenGL, bool offscreen = false);
 	~GLRenderer() override;
 
 	bool attach(void* nativeParent, int width, int height, int samples = 0) override;
@@ -48,31 +57,44 @@ public:
 	void endFrame() override;
 	void swapBuffers() override;
 
+	bool isOffscreen() const override { return m_offscreen; }
+	bool readPixels(int x, int y, int width, int height, std::vector<std::uint8_t>& rgba) override;
+
+	// Optional G3D-parity post effects. Off by default; the client passes
+	// the existing EffectSettings flags through these setters.
+	void setPostEffects(bool toneMapping, bool depthBlur) override;
+
 	MeshRef createMesh(const MeshData& data) override;
 	TextureRef createTexture(const TextureDesc& desc) override;
 	TextureRef createTextureCube(const TextureDesc faces[6]) override;
 	TextureRef loadTexture(const std::string& filename, bool repeat, bool mipmaps) override;
 
 	void drawMesh(
-		const MeshRef& mesh, const Material& material, const Mat4& transform, bool shadowOnly
+		const MeshRef& mesh,
+		const Material& material,
+		const Mat4& transform,
+		bool shadowOnly = false,
+		float sortDistanceSq = -1.0f
 	) override;
 	void drawTriangles(
-		const std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices, const Mat4& transform,
-		const Color4& color, BlendMode blend
+		const std::vector<Vertex>& vertices,
+		const std::vector<std::uint32_t>& indices,
+		const Mat4& transform,
+		const Color4& color,
+		BlendMode blend
 	) override;
 	void drawLines(
 		const std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices, const Mat4& transform
 	) override;
 
 	void setSkyBox(const TextureRef& cubeMap) override;
-	void clearSkyBox() override;
+	void clearSkyBox();
 	void setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays) override;
 
 	void begin2D(int width, int height) override;
 	void end2D() override;
 	void drawSprite(
-		const TextureRef& texture, const Rect& destination, const Rect& source, const Color4& color,
-		BlendMode blend
+		const TextureRef& texture, const Rect& destination, const Rect& source, const Color4& color, BlendMode blend
 	) override;
 	void drawRect(const Rect& rect, const Color4& color, BlendMode blend) override;
 
@@ -87,6 +109,18 @@ private:
 	struct SkyShader;
 	struct SpriteShader;
 	struct StencilShader;
+
+	struct PostShader
+	{
+		GLuint program = 0;
+		GLint scene = -1;
+		GLint depth = -1;
+		GLint texelSize = -1;
+		GLint blurAmount = -1;
+		GLint toneMapEnabled = -1;
+		GLint blurEnabled = -1;
+		GLuint quadBuffer = 0;
+	};
 
 	// One shadow-casting local light's maps. Perspective slots (spot /
 	// surface) mirror the sun atlas layout at a single cascade; point slots
@@ -154,6 +188,7 @@ private:
 		std::vector<Vertex> cpuVertices;
 		std::vector<std::uint32_t> cpuIndices;
 		float sortDistanceSq = 0.0f;
+		bool sortDistanceProvided = false;
 	};
 
 	struct ShadowCaster
@@ -179,6 +214,9 @@ private:
 	};
 
 	void createShaders();
+	void ensurePostShader();
+	void destroyPostShader();
+	void renderPostEffects();
 	void destroyShaders();
 	bool createShadows();
 	void destroyShadows();
@@ -194,8 +232,14 @@ private:
 	// extrude along -direction (toward-light vector), point lights radially
 	// away from lightPosition out to range (finite, with a closing far cap).
 	void buildStencilShadowVolume(
-		std::size_t begin, std::size_t end, const std::vector<StencilCaster>& casters, bool directional,
-		const Vec3& direction, const Vec3& lightPosition, float range, float extrusion
+		std::size_t begin,
+		std::size_t end,
+		const std::vector<StencilCaster>& casters,
+		bool directional,
+		const Vec3& direction,
+		const Vec3& lightPosition,
+		float range,
+		float extrusion
 	);
 	void countStencilVolume(const std::vector<Vec3>& volume, bool twoSided);
 	// Adds ambient back after stencil modulation, over the opaque draws only.
@@ -203,8 +247,12 @@ private:
 	void renderStencilLocalLights();
 	void uploadFrameUniforms();
 	void uploadLocalLightUniforms(int onlyIndex);
+
 	void createSceneFramebuffer();
 	void destroySceneFramebuffer();
+	void setDrawBuffer(unsigned int mode);
+	void setReadBuffer(unsigned int mode);
+	void clearDepth(float value);
 
 	MeshRef createMeshInternal(const MeshData& data, bool persistent);
 
@@ -217,6 +265,7 @@ private:
 		Sky,
 		Sprite,
 		Position,
+		Post,
 	};
 	void invalidateStateCache();
 	void useProgramCached(unsigned int program);
@@ -230,16 +279,22 @@ private:
 	void setPolygonOffset(float factor, float units);
 	void applyBlendMode(BlendMode blend);
 	void drawIndexed(
-		unsigned int vertexBuffer, unsigned int indexBuffer, unsigned int indexCount, const Mat4& transform,
-		const Material& material, bool useVertexColor, bool lines
+		unsigned int vertexBuffer,
+		unsigned int indexBuffer,
+		unsigned int indexCount,
+		unsigned int indexType,
+		const Mat4& transform,
+		const Material& material,
+		bool useVertexColor,
+		bool lines
 	);
 	void flushSprites();
-	void flushSpriteBatch(
-		const TextureRef& texture, BlendMode blend, const std::vector<Vertex>& vertices,
-		const std::vector<std::uint32_t>& indices
-	);
+	void flushSpriteBatch(const TextureRef& texture, BlendMode blend, const std::vector<Vertex>& vertices);
 
 	GLContext m_context;
+	RendererBackend m_backend = RendererBackend::OpenGL;
+	ShaderDialect m_dialect = ShaderDialect::Desktop;
+	bool m_offscreen = false;
 	bool m_initialised = false;
 
 	std::unique_ptr<MeshShader> m_meshShader;
@@ -247,6 +302,15 @@ private:
 	std::unique_ptr<SkyShader> m_skyShader;
 	std::unique_ptr<SpriteShader> m_spriteShader;
 	std::unique_ptr<StencilShader> m_stencilShader;
+
+	std::unique_ptr<PostShader> m_postShader;
+	bool m_toneMapping = false;
+	bool m_depthBlur = false;
+	bool m_uintIndices = true;
+
+	std::vector<std::uint16_t> m_streamIndices16;
+
+	bool m_sceneDepthBufferIsStencil = false;
 	int m_stencilBits = 0;
 	bool m_stencilWarningShown = false;
 
@@ -299,7 +363,6 @@ private:
 	std::vector<Color4> m_stencilShadowGroups;
 	std::vector<std::uint32_t> m_stencilShadowGroupKeys;
 	std::vector<Vertex> m_spriteVertices;
-	std::vector<std::uint32_t> m_spriteIndices;
 
 	// Streaming buffers for transient adornment geometry.
 	unsigned int m_streamVertexBuffer = 0;
@@ -351,6 +414,12 @@ private:
 
 	Statistics m_statistics;
 };
+
+/** Creates a GL/GLES renderer for the given backend; attach() is left to the caller. */
+Renderer* createGLRenderer(RendererBackend backend);
+
+/** Creates an offscreen GL/GLES renderer with an EGL pbuffer/surfaceless context. */
+Renderer* createGLOffscreenRenderer(int width, int height, RendererBackend backend);
 
 } // namespace RBX::Graphics
 

@@ -12,38 +12,51 @@
  */
 namespace RBX::Graphics::GL {
 
-#define RBX_GL_FUNCTIONS(X) \
-	X(PFNGLACTIVETEXTUREPROC, ActiveTexture) \
-	X(PFNGLATTACHSHADERPROC, AttachShader) \
-	X(PFNGLBINDATTRIBLOCATIONPROC, BindAttribLocation) \
-	X(PFNGLBINDBUFFERPROC, BindBuffer) \
-	X(PFNGLBUFFERDATAPROC, BufferData) \
-	X(PFNGLCOMPILESHADERPROC, CompileShader) \
-	X(PFNGLCREATEPROGRAMPROC, CreateProgram) \
-	X(PFNGLCREATESHADERPROC, CreateShader) \
-	X(PFNGLDELETEBUFFERSPROC, DeleteBuffers) \
-	X(PFNGLDELETEPROGRAMPROC, DeleteProgram) \
-	X(PFNGLDELETESHADERPROC, DeleteShader) \
-	X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, DisableVertexAttribArray) \
-	X(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray) \
-	X(PFNGLGENBUFFERSPROC, GenBuffers) \
-	X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog) \
-	X(PFNGLGETPROGRAMIVPROC, GetProgramiv) \
-	X(PFNGLGETSHADERINFOLOGPROC, GetShaderInfoLog) \
-	X(PFNGLGETSHADERIVPROC, GetShaderiv) \
-	X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation) \
-	X(PFNGLLINKPROGRAMPROC, LinkProgram) \
-	X(PFNGLSHADERSOURCEPROC, ShaderSource) \
-	X(PFNGLUNIFORM1FPROC, Uniform1f) \
-	X(PFNGLUNIFORM2FPROC, Uniform2f) \
-	X(PFNGLUNIFORM1IPROC, Uniform1i) \
-	X(PFNGLUNIFORM3FPROC, Uniform3f) \
-	X(PFNGLUNIFORM4FPROC, Uniform4f) \
-	X(PFNGLUNIFORM3FVPROC, Uniform3fv) \
-	X(PFNGLUNIFORM4FVPROC, Uniform4fv) \
-	X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv) \
-	X(PFNGLUSEPROGRAMPROC, UseProgram) \
+#define RBX_GL_FUNCTIONS(X)                                                                                            \
+	X(PFNGLACTIVETEXTUREPROC, ActiveTexture)                                                                           \
+	X(PFNGLATTACHSHADERPROC, AttachShader)                                                                             \
+	X(PFNGLBINDATTRIBLOCATIONPROC, BindAttribLocation)                                                                 \
+	X(PFNGLBINDBUFFERPROC, BindBuffer)                                                                                 \
+	X(PFNGLBUFFERDATAPROC, BufferData)                                                                                 \
+	X(PFNGLCOMPILESHADERPROC, CompileShader)                                                                           \
+	X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                                                           \
+	X(PFNGLCREATESHADERPROC, CreateShader)                                                                             \
+	X(PFNGLDELETEBUFFERSPROC, DeleteBuffers)                                                                           \
+	X(PFNGLDELETEPROGRAMPROC, DeleteProgram)                                                                           \
+	X(PFNGLDELETESHADERPROC, DeleteShader)                                                                             \
+	X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, DisableVertexAttribArray)                                                     \
+	X(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray)                                                       \
+	X(PFNGLGENBUFFERSPROC, GenBuffers)                                                                                 \
+	X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                                                                   \
+	X(PFNGLGETPROGRAMIVPROC, GetProgramiv)                                                                             \
+	X(PFNGLGETSHADERINFOLOGPROC, GetShaderInfoLog)                                                                     \
+	X(PFNGLGETSHADERIVPROC, GetShaderiv)                                                                               \
+	X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation)                                                                 \
+	X(PFNGLLINKPROGRAMPROC, LinkProgram)                                                                               \
+	X(PFNGLSHADERSOURCEPROC, ShaderSource)                                                                             \
+	X(PFNGLUNIFORM1FPROC, Uniform1f)                                                                                   \
+	X(PFNGLUNIFORM2FPROC, Uniform2f)                                                                                   \
+	X(PFNGLUNIFORM1IPROC, Uniform1i)                                                                                   \
+	X(PFNGLUNIFORM3FPROC, Uniform3f)                                                                                   \
+	X(PFNGLUNIFORM4FPROC, Uniform4f)                                                                                   \
+	X(PFNGLUNIFORM3FVPROC, Uniform3fv)                                                                                 \
+	X(PFNGLUNIFORM4FVPROC, Uniform4fv)                                                                                 \
+	X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv)                                                                     \
+	X(PFNGLUSEPROGRAMPROC, UseProgram)                                                                                 \
 	X(PFNGLVERTEXATTRIBPOINTERPROC, VertexAttribPointer)
+
+// Entry points absent from some profiles (notably glDrawBuffer on GLES2).
+// Missing pointers stay null; callers degrade gracefully.
+#define RBX_GL_GLES_FUNCTIONS(X)                                                                                       \
+	X(PFNGLCLEARDEPTHPROC, ClearDepthf)                                                                                \
+	X(PFNGLDRAWBUFFERPROC, DrawBuffer)                                                                                 \
+	X(PFNGLGENERATEMIPMAPPROC, GenerateMipmap)                                                                         \
+	X(PFNGLREADPIXELSPROC, ReadPixels)                                                                                 \
+	X(PFNGLREADBUFFERPROC, ReadBuffer)
+
+#define RBX_GL_DECLARE_OPTIONAL(type, name) extern type name;
+RBX_GL_GLES_FUNCTIONS(RBX_GL_DECLARE_OPTIONAL)
+#undef RBX_GL_DECLARE_OPTIONAL
 
 #define RBX_GL_DECLARE(type, name) extern type name;
 RBX_GL_FUNCTIONS(RBX_GL_DECLARE)
@@ -51,6 +64,11 @@ RBX_GL_FUNCTIONS(RBX_GL_DECLARE)
 
 bool loadFunctions(void* (*getProcAddress)(const char* name));
 
+/** Loads profile-dependent entry points; missing pointers are not fatal. */
+bool loadGLESFunctions(void* (*getProcAddress)(const char* name));
+
+/** Overrides the resolution used by lazily loaded extension functions. */
+void setPlatformGetProcAddress(void* (*getProcAddress)(const char* name));
 void* (*platformGetProcAddress())(const char*);
 
 } // namespace RBX::Graphics::GL

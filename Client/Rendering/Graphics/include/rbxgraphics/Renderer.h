@@ -7,12 +7,19 @@
 
 namespace RBX::Graphics {
 
+/** Backends exposed by the client's rendering settings. */
+enum class RendererBackend
+{
+	OpenGL,
+	GLES,
+	Vulkan,
+};
+
 /**
  Backend independent rendering interface.
 
- The first implementation is OpenGL 2.1/3.x. A Vulkan (or GLES) backend can
- implement the same interface later: the API deliberately avoids exposing
- backend handles so that scenes do not depend on a particular graphics API.
+ All scene code talks to this interface. OpenGL, OpenGL ES and Vulkan
+ implementations live behind it; no backend handle is exposed to callers.
  */
 class Renderer
 {
@@ -61,17 +68,28 @@ public:
 	 */
 	virtual TextureRef loadTexture(const std::string& filename, bool repeat, bool mipmaps) = 0;
 
-	/** @p shadowOnly submits depth only, for casters outside the camera frustum. */
+	/**
+	 * @p shadowOnly submits depth only, for casters outside the camera
+	 * frustum. @p sortDistanceSq is an optional back-to-front sort key from
+	 * the scene; negative means the backend derives one from the transform.
+	 */
 	virtual void drawMesh(
-		const MeshRef& mesh, const Material& material, const Mat4& transform, bool shadowOnly = false
+		const MeshRef& mesh,
+		const Material& material,
+		const Mat4& transform,
+		bool shadowOnly = false,
+		float sortDistanceSq = -1.0f
 	) = 0;
 
 	/**
 	 Draws an unlit colored triangle mesh. Used by adornments.
 	 */
 	virtual void drawTriangles(
-		const std::vector<Vertex>& vertices, const std::vector<std::uint32_t>& indices, const Mat4& transform,
-		const Color4& color, BlendMode blend
+		const std::vector<Vertex>& vertices,
+		const std::vector<std::uint32_t>& indices,
+		const Mat4& transform,
+		const Color4& color,
+		BlendMode blend
 	) = 0;
 
 	/**
@@ -85,10 +103,26 @@ public:
 	 Sets the sky box cube map. Passing null disables the sky.
 	 */
 	virtual void setSkyBox(const TextureRef& cubeMap) = 0;
-	virtual void clearSkyBox() = 0;
+	virtual void clearSkyBox() { setSkyBox(TextureRef()); }
 
 	/** Sun/moon/sun-rays billboard textures; nulls disable the corresponding body. */
 	virtual void setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays) {}
+
+	/** True when the renderer was created for offscreen work (thumbnails). */
+	virtual bool isOffscreen() const { return false; }
+
+	/** Reads RGBA8 pixels, bottom-up, for thumbnails and screenshots. */
+	virtual bool readPixels(int x, int y, int width, int height, std::vector<std::uint8_t>& rgba) { return false; }
+
+	/** Enables legacy-compatible tone mapping and depth blur where supported. */
+	virtual void setPostEffects(bool toneMapping, bool depthBlur) {}
+
+	/**
+	 * True when this backend implements the full legacy feature set
+	 * (post effects, tinted/stencil shadows and MSAA). Windowed creation
+	 * falls back when it returns false.
+	 */
+	virtual bool supportsFullParity() const { return true; }
 
 	// ---------------------------------------------------------------------
 	// 2D overlay. Coordinates are pixels with the origin in the top left and
@@ -101,8 +135,7 @@ public:
 	 Draws a textured quad. @p source is in normalized texture coordinates.
 	 */
 	virtual void drawSprite(
-		const TextureRef& texture, const Rect& destination, const Rect& source, const Color4& color,
-		BlendMode blend
+		const TextureRef& texture, const Rect& destination, const Rect& source, const Color4& color, BlendMode blend
 	) = 0;
 
 	virtual void drawRect(const Rect& rect, const Color4& color, BlendMode blend) = 0;
@@ -117,8 +150,16 @@ public:
 	 given tint.
 	 */
 	virtual void drawGlyph(
-		const TextureRef& texture, float x, float y, float width, float height, float u0, float v0, float u1,
-		float v1, const Color4& color
+		const TextureRef& texture,
+		float x,
+		float y,
+		float width,
+		float height,
+		float u0,
+		float v0,
+		float u1,
+		float v1,
+		const Color4& color
 	)
 	{
 		drawSprite(texture, Rect::xywh(x, y, width, height), Rect::xyxy(u0, v0, u1, v1), color, BlendMode::Alpha);
@@ -131,10 +172,19 @@ public:
 };
 
 /**
- Creates the default renderer for the platform. Returns null if the
- renderer is not available in this build.
+ Creates a renderer for the requested backend. Returns null when the backend
+ is unavailable in this build or on this machine.
  */
-Renderer* createRenderer();
+Renderer* createRenderer(RendererBackend backend);
+
+/** Creates an offscreen renderer of the given size. */
+Renderer* createOffscreenRenderer(int width, int height, RendererBackend backend);
+
+/** Human-readable name used by the settings UI and diagnostics. */
+const char* backendName(RendererBackend backend);
+
+/** Whether this build can attempt the backend at all. */
+bool isBackendAvailable(RendererBackend backend);
 
 } // namespace RBX::Graphics
 

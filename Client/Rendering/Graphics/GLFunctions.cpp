@@ -17,6 +17,10 @@ namespace RBX::Graphics::GL {
 RBX_GL_FUNCTIONS(RBX_GL_DEFINE)
 #undef RBX_GL_DEFINE
 
+#define RBX_GL_DEFINE_OPTIONAL(type, name) type name = nullptr;
+RBX_GL_GLES_FUNCTIONS(RBX_GL_DEFINE_OPTIONAL)
+#undef RBX_GL_DEFINE_OPTIONAL
+
 bool loadFunctions(void* (*getProcAddress)(const char* name))
 {
 	if (!getProcAddress) {
@@ -24,14 +28,40 @@ bool loadFunctions(void* (*getProcAddress)(const char* name))
 	}
 
 	bool ok = true;
-#define RBX_GL_LOAD(type, name) \
-	name = reinterpret_cast<type>(getProcAddress("gl" #name)); \
-	if (!name) { \
-		ok = false; \
+#define RBX_GL_LOAD(type, name)                                                                                        \
+	name = reinterpret_cast<type>(getProcAddress("gl" #name));                                                         \
+	if (!name) {                                                                                                       \
+		ok = false;                                                                                                    \
 	}
 	RBX_GL_FUNCTIONS(RBX_GL_LOAD)
 #undef RBX_GL_LOAD
 	return ok;
+}
+
+bool loadGLESFunctions(void* (*getProcAddress)(const char* name))
+{
+	if (!getProcAddress) {
+		return false;
+	}
+	ClearDepthf = reinterpret_cast<PFNGLCLEARDEPTHPROC>(getProcAddress("glClearDepthf"));
+	if (!ClearDepthf) {
+		// Desktop GL spells the same function without the 'f' suffix.
+		ClearDepthf = reinterpret_cast<PFNGLCLEARDEPTHPROC>(getProcAddress("glClearDepth"));
+	}
+	DrawBuffer = reinterpret_cast<PFNGLDRAWBUFFERPROC>(getProcAddress("glDrawBuffer"));
+	GenerateMipmap = reinterpret_cast<PFNGLGENERATEMIPMAPPROC>(getProcAddress("glGenerateMipmap"));
+	ReadPixels = reinterpret_cast<PFNGLREADPIXELSPROC>(getProcAddress("glReadPixels"));
+	ReadBuffer = reinterpret_cast<PFNGLREADBUFFERPROC>(getProcAddress("glReadBuffer"));
+	return GenerateMipmap && ReadPixels;
+}
+
+namespace {
+void* (*g_getProcAddressOverride)(const char*) = nullptr;
+} // namespace
+
+void setPlatformGetProcAddress(void* (*getProcAddress)(const char*) )
+{
+	g_getProcAddressOverride = getProcAddress;
 }
 
 } // namespace RBX::Graphics::GL
@@ -59,6 +89,9 @@ namespace RBX::Graphics::GL {
 
 void* (*platformGetProcAddress())(const char*)
 {
+	if (g_getProcAddressOverride) {
+		return g_getProcAddressOverride;
+	}
 #ifdef _WIN32
 	return &windowsGetProcAddress;
 #else
