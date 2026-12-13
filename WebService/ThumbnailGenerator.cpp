@@ -70,14 +70,14 @@ static std::string encodeBase64(const G3D::BinaryOutput& output)
 	return stream.str();
 }
 
-static std::unique_ptr<RBX::Graphics::Renderer> createThumbnailRenderer(int cx, int cy)
+static std::shared_ptr<RBX::Graphics::Renderer> createThumbnailRenderer(int cx, int cy)
 {
-	RBX::Graphics::Renderer* renderer =
+	std::shared_ptr<RBX::Graphics::Renderer> renderer =
 		RBX::Graphics::createOffscreenRenderer(cx, cy, RBX::Graphics::RendererBackend::OpenGL);
 	if (!renderer) {
 		throw std::runtime_error("ThumbnailGenerator: no offscreen OpenGL renderer available");
 	}
-	return std::unique_ptr<RBX::Graphics::Renderer>(renderer);
+	return renderer;
 }
 
 // readPixels is bottom-up RGBA8; G3D::GImage encodes top-down RGB or RGBA.
@@ -134,11 +134,17 @@ std::string ThumbnailGenerator::clickTexture(std::string textureId, std::string 
 		// one thread at a time, just like the old OSContext.
 		std::scoped_lock lock(osContextMutex);
 
-		std::unique_ptr<RBX::Graphics::Renderer> renderer = createThumbnailRenderer(cx, cy);
+		std::shared_ptr<RBX::Graphics::Renderer> renderer = createThumbnailRenderer(cx, cy);
 		renderer->begin2D(cx, cy);
 		{
-			RBX::AdornGL adorn(renderer.get(), cx, cy);
+			RBX::AdornGL adorn(renderer, cx, cy);
 			RBX::GuiDrawImage image;
+			// Deterministic transparent background: the 2D pass blends over
+			// whatever the offscreen target previously contained.
+			renderer->drawRect(
+				RBX::Graphics::Rect::xyxy(0.0f, 0.0f, static_cast<float>(cx), static_cast<float>(cy)),
+				RBX::Graphics::Color4(0.0f, 0.0f, 0.0f, 0.0f), RBX::Graphics::BlendMode::None
+			);
 			if (image.setImage(&adorn, RBX::TextureId(textureId))) {
 				RBX::Rect rect(0, 0, cx, cy);
 				image.render2d(&adorn, true, rect, RBX::Widget::NOTHING);
@@ -210,13 +216,14 @@ void ThumbnailGenerator::doClick(std::string fileType, int cx, int cy, bool hide
 
 	std::scoped_lock lock(osContextMutex);
 
-	std::unique_ptr<RBX::Graphics::Renderer> renderer = createThumbnailRenderer(cx, cy);
+	std::shared_ptr<RBX::Graphics::Renderer> renderer = createThumbnailRenderer(cx, cy);
 	renderer->begin2D(cx, cy);
 	{
 		std::unique_ptr<RBX::ViewNew::View> rbxView(
 			new RBX::ViewNew::View(RBX::shared_from(static_cast<RBX::DataModel*>(getParent())))
 		);
 		rbxView->updateSettings(100, 100, false, 10);
+		rbxView->setRenderer(renderer);
 		rbxView->render(nullptr);
 	}
 	renderer->end2D();

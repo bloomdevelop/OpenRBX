@@ -23,7 +23,7 @@ class TextureProxy;
 class AdornGL : public Adorn
 {
 public:
-	AdornGL(Graphics::Renderer* renderer, int width, int height);
+	AdornGL(const std::shared_ptr<Graphics::Renderer>& renderer, int width, int height);
 	~AdornGL() override;
 
 	void resize(int width, int height);
@@ -73,7 +73,7 @@ public:
 private:
 	class Font;
 
-	Graphics::Renderer* m_renderer;
+	std::shared_ptr<Graphics::Renderer> m_renderer;
 	int m_width;
 	int m_height;
 	G3D::CoordinateFrame m_objectToWorld;

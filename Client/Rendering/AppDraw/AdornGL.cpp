@@ -212,14 +212,21 @@ bool AdornGL::Font::load(const std::string& filename, Graphics::Renderer* render
 		desc.height = height;
 		desc.format = Graphics::TextureFormat::Alpha8;
 		desc.pixels = data;
-		desc.generateMipmaps = false;
-		desc.nearest = true;
+		if (in.getLength() - in.getPosition() < width * height) {
+			return false;
+		}
+		desc.generateMipmaps = true;
+		desc.nearest = false;
 		desc.repeat = false;
 		m_texture = renderer->createTexture(desc);
 		return m_texture != nullptr;
 	}
 	catch (const std::exception& e) {
 		StandardOut::singleton()->print(MESSAGE_WARNING, "Could not load font %s: %s", filename.c_str(), e.what());
+		return false;
+	}
+	catch (...) {
+		StandardOut::singleton()->print(MESSAGE_WARNING, "Could not load font %s", filename.c_str());
 		return false;
 	}
 }
@@ -330,11 +337,18 @@ G3D::Vector2 AdornGL::Font::draw(
 	return G3D::Vector2(x - startX, height);
 }
 
-AdornGL::AdornGL(Graphics::Renderer* renderer, int width, int height)
+AdornGL::AdornGL(const std::shared_ptr<Graphics::Renderer>& renderer, int width, int height)
 	: m_renderer(renderer), m_width(width), m_height(height), m_color(G3D::Color4(1.0f, 1.0f, 1.0f, 1.0f))
 {
 	m_font = std::make_shared<Font>();
-	if (!m_font->load(ContentProvider::singleton().getAssetFile("Fonts\\comics.fnt"), renderer)) {
+	bool fontLoaded = false;
+	try {
+		fontLoaded = m_font->load(ContentProvider::singleton().getAssetFile("Fonts\\comics.fnt"), renderer.get());
+	}
+	catch (...) {
+		fontLoaded = false;
+	}
+	if (!fontLoaded) {
 		m_font.reset();
 	}
 }
@@ -349,7 +363,11 @@ void AdornGL::resize(int width, int height)
 
 G3D::ReferenceCountedPointer<TextureProxyBase> AdornGL::createTextureProxy(const std::string& name)
 {
-	return new RBX::RenderNew::TextureProxy(name);
+	auto proxy = new RBX::RenderNew::TextureProxy(name);
+	// GUI images are sampled once, magnified: REPEAT would bleed the
+	// opposite edge into border texels.
+	proxy->setRepeat(false);
+	return proxy;
 }
 
 G3D::Rect2D AdornGL::getViewport() const
@@ -479,7 +497,7 @@ G3D::Vector2 AdornGL::drawFont2D(
 	}
 	float y = m_height - 1 - position.y;
 	return m_font->draw(
-		m_renderer, m_height, s, G3D::Vector2(position.x, y), size, color, outline, xAlign, yAlign, spacing
+		m_renderer.get(), m_height, s, G3D::Vector2(position.x, y), size, color, outline, xAlign, yAlign, spacing
 	);
 }
 
@@ -685,7 +703,6 @@ void AdornGL::cylinderAlongX(float radius, float length, const G3D::Color4& soli
 
 void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 {
-	(void) scale;
 	// Same proportions as the OGRE arrow mesh: shaft r=0.05, cone head r=0.15
 	// over the last 0.3, total scaled length = |direction| / 1.3 along +Z.
 	const float length = ray.direction.magnitude() / 1.3f;
@@ -697,7 +714,7 @@ void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 		axis.y > -0.9f && axis.y < 0.9f ? G3D::Vector3(0.0f, 1.0f, 0.0f) : G3D::Vector3(1.0f, 0.0f, 0.0f);
 	const G3D::Vector3 side1 = axis.cross(reference).direction();
 	const G3D::Vector3 side2 = axis.cross(side1);
-	const float radialScale = length * 0.5f;
+	const float radialScale = std::isfinite(scale) && scale > 0.0f ? scale : length * 0.5f;
 	const float shaftRadius = 0.05f * radialScale;
 	const float coneRadius = 0.15f * radialScale;
 	const G3D::Vector3 shaftEnd = ray.origin + axis * length;
@@ -732,6 +749,8 @@ void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 		indices.insert(indices.end(), {shaftStart[i], shaftStart[next], shaftEndRing[i]});
 		indices.insert(indices.end(), {shaftStart[next], shaftEndRing[next], shaftEndRing[i]});
 		indices.insert(indices.end(), {coneBase[i], coneBase[next], tipIndex});
+		indices.insert(indices.end(), {shaftEndRing[i], coneBase[next], shaftEndRing[next]});
+		indices.insert(indices.end(), {shaftEndRing[i], coneBase[i], coneBase[next]});
 		indices.insert(indices.end(), {baseCenter, shaftStart[next], shaftStart[i]});
 	}
 
