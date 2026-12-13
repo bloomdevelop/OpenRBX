@@ -25,7 +25,12 @@ public:
 
 	static bool& getShadowsEnabled()
 	{
-		static bool _shadowsEnabled = false;
+		// Shadows are on unless explicitly turned off through
+		// RenderSettings.Shadow (Off) or Lighting.ShadowsEnabled; the
+		// Automatic mode keeps them enabled. Defaulting to false here
+		// silently disabled every shadow (sun and local lights alike)
+		// because the Automatic setter path never re-enabled it.
+		static bool _shadowsEnabled = true;
 		return _shadowsEnabled;
 	}
 

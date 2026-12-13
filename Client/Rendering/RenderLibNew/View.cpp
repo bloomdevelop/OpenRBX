@@ -2,6 +2,9 @@
 
 #include "BrickMesh.h"
 #include "CylinderMesh.h"
+#include "HeadMesh.h"
+#include "TorsoMesh.h"
+#include "WedgeMesh.h"
 #include "MaterialFactory.h"
 #include "PBBMesh.h"
 #include "Part.h"
@@ -293,6 +296,9 @@ void View::suppressSkybox()
 {
 	Lighting* lighting = dataModel ? dataModel->create<Lighting>() : nullptr;
 
+	renderLibScene->setCelestialBodiesShown(
+		lighting == nullptr || lighting->sky == nullptr || lighting->sky->drawCelestialBodies
+	);
 	renderLibScene->presetLighting(
 		nullptr, lighting->getSkyParameters(), lighting->getAmbientTop(), lighting->getAmbientBottom()
 	);
@@ -308,7 +314,7 @@ void View::suppressSkybox()
 	}
 }
 
-void View::setRenderer(RBX::Graphics::Renderer* value)
+void View::setRenderer(const std::shared_ptr<RBX::Graphics::Renderer>& value)
 {
 	renderer = value;
 	lightingValid = false;
@@ -352,8 +358,8 @@ void View::loadSkyBoxGL()
 	std::string skyFolder =
 		ContentProvider::singleton().getAssetFile("Sky") + (char) std::filesystem::path::preferred_separator;
 	std::string fallback[6] = {
-		skyFolder + "null_plainsky512_bk.jpg",
 		skyFolder + "null_plainsky512_ft.jpg",
+		skyFolder + "null_plainsky512_bk.jpg",
 		skyFolder + "null_plainsky512_lf.jpg",
 		skyFolder + "null_plainsky512_rt.jpg",
 		skyFolder + "null_plainsky512_up.jpg",
@@ -397,10 +403,11 @@ void View::loadSkyBoxGL()
 
 	m_skyBoxGL = renderer->createTextureCube(faces);
 	renderer->setSkyBox(m_skyBoxGL);
+	const bool celestialShown = lighting == nullptr || lighting->sky == nullptr || lighting->sky->drawCelestialBodies;
 	renderer->setCelestialTextures(
-		renderer->loadTexture(skyFolder + "sun.jpg", false, false),
-		renderer->loadTexture(skyFolder + "moon.jpg", false, false),
-		renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false)
+		celestialShown ? renderer->loadTexture(skyFolder + "sun.jpg", false, false) : nullptr,
+		celestialShown ? renderer->loadTexture(skyFolder + "moon.jpg", false, false) : nullptr,
+		celestialShown ? renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false) : nullptr
 	);
 	renderLibScene->setSunAngularSize(21.0f);
 }
@@ -423,7 +430,7 @@ void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::
 			pixels.data() + faceBytes * face,
 			size,
 			face <= RBX::ProceduralSky::FACE_RIGHT,
-			face == RBX::ProceduralSky::FACE_UP
+			face == RBX::ProceduralSky::FACE_UP || face == RBX::ProceduralSky::FACE_DOWN
 		);
 	}
 
@@ -442,9 +449,9 @@ void View::loadProceduralSkyBoxGL(RBX::ProceduralSky* proceduralSky, const G3D::
 
 	const std::string skyFolder = RBX::Sky::assetFolder();
 	renderer->setCelestialTextures(
-		renderer->loadTexture(skyFolder + "sun.jpg", false, false),
-		renderer->loadTexture(skyFolder + "moon.jpg", false, false),
-		renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false)
+		proceduralSky->drawCelestialBodies ? renderer->loadTexture(skyFolder + "sun.jpg", false, false) : nullptr,
+		proceduralSky->drawCelestialBodies ? renderer->loadTexture(skyFolder + "moon.jpg", false, false) : nullptr,
+		proceduralSky->drawCelestialBodies ? renderer->loadTexture(skyFolder + "sun-rays.jpg", false, false) : nullptr
 	);
 	renderLibScene->setSunAngularSize(proceduralSky->sunAngularDiameterDegrees());
 	m_lastSkySunDir = sunDir;
@@ -485,9 +492,17 @@ void View::updateLightingGL()
 			renderer->clearSkyBox();
 			m_skyBoxGL.reset();
 		}
+		catch (...) {
+			// G3D::GImage::Error is not a std::exception; never let a
+			// corrupt sky image terminate the client.
+			StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load sky box");
+			renderer->clearSkyBox();
+			m_skyBoxGL.reset();
+		}
 		m_skyBoxValid = true;
 	}
 
+	renderLibScene->setCelestialBodiesShown(lighting->sky == nullptr || lighting->sky->drawCelestialBodies);
 	renderLibScene->presetLighting(
 		G3D::ReferenceCountedPointer<G3D::Sky>(),
 		lighting->getSkyParameters(),
@@ -521,6 +536,9 @@ void View::render(void* rd)
 	if (!renderer) {
 		return;
 	}
+	// Drains invalidation sets and the sleeping-chunk queues; previously
+	// never called, so both only grew for the life of the View.
+	sceneManager->prerender(0.001);
 	renderLibScene->renderGL(renderer, dataModel->getWorkspace()->getGCamera());
 }
 
@@ -563,6 +581,9 @@ View::~View()
 	MeshFactory<CylinderAlongXMesh, 1>::flushCache();
 	MeshFactory<SphereMesh, 1>::flushCache();
 	MeshFactory<PBBMesh, 4>::flushCache();
+	MeshFactory<WedgeMesh, 1>::flushCache();
+	MeshFactory<HeadMesh, 1>::flushCache();
+	MeshFactory<TorsoMesh, 1>::flushCache();
 	BrickMesh::flushCache();
 }
 
