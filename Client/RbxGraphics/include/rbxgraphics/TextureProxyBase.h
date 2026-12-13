@@ -26,7 +26,7 @@ public:
 
 	// Backends with a native texture handle override this; the legacy OGRE
 	// adapter leaves it null.
-	virtual std::shared_ptr<Graphics::Texture> resolveGL(Graphics::Renderer*) { return nullptr; }
+	virtual std::shared_ptr<Graphics::Texture> resolveGL(const std::shared_ptr<Graphics::Renderer>&) { return nullptr; }
 };
 
 } // namespace RBX

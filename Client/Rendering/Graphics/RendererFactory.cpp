@@ -57,16 +57,16 @@ const BackendEntry* backendEntry(RendererBackend backend)
 
 } // namespace
 
-Renderer* createRenderer(RendererBackend backend)
+std::shared_ptr<Renderer> createRenderer(RendererBackend backend)
 {
 	const BackendEntry* entry = backendEntry(backend);
-	return entry ? entry->windowed(backend) : nullptr;
+	return entry ? std::shared_ptr<Renderer>(entry->windowed(backend)) : nullptr;
 }
 
-Renderer* createOffscreenRenderer(int width, int height, RendererBackend backend)
+std::shared_ptr<Renderer> createOffscreenRenderer(int width, int height, RendererBackend backend)
 {
 	const BackendEntry* entry = backendEntry(backend);
-	return entry ? entry->offscreen(width, height, backend) : nullptr;
+	return entry ? std::shared_ptr<Renderer>(entry->offscreen(width, height, backend)) : nullptr;
 }
 
 const char* backendName(RendererBackend backend)
@@ -77,8 +77,19 @@ const char* backendName(RendererBackend backend)
 
 bool isBackendAvailable(RendererBackend backend)
 {
-	std::unique_ptr<Renderer> renderer(createRenderer(backend));
-	return renderer != nullptr;
+	// Probe by actually creating a 1x1 offscreen renderer; constructing the
+	// backend object alone succeeds even when its loader/context cannot.
+	// Cached: availability does not change at runtime.
+	static std::array<int, 3> cache = {-1, -1, -1};
+	const std::size_t index = static_cast<std::size_t>(backend);
+	if (index >= cache.size()) {
+		return false;
+	}
+	if (cache[index] < 0) {
+		std::shared_ptr<Renderer> renderer(createOffscreenRenderer(1, 1, backend));
+		cache[index] = renderer ? 1 : 0;
+	}
+	return cache[index] > 0;
 }
 
 } // namespace RBX::Graphics

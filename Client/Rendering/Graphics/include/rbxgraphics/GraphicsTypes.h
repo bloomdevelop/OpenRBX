@@ -152,8 +152,16 @@ struct Mat4
 	// Right-handed view matrix matching gluLookAt (camera looks down -Z).
 	static Mat4 lookAt(const Vec3& eye, const Vec3& target, const Vec3& up)
 	{
-		Vec3 z = (eye - target).normalized();
-		Vec3 x = cross(up, z).normalized();
+		Vec3 z = eye - target;
+		z = z.length() < 1e-6f ? Vec3(0.0f, 0.0f, 1.0f) : z.normalized();
+		Vec3 x = cross(up, z);
+		if (x.length() < 1e-6f) {
+			// Up (nearly) parallel to the view direction: pick any
+			// non-parallel reference instead of normalizing ~zero.
+			const Vec3 fallbackUp = std::abs(z.y) > 0.95f ? Vec3(1.0f, 0.0f, 0.0f) : Vec3(0.0f, 1.0f, 0.0f);
+			x = cross(fallbackUp, z);
+		}
+		x = x.normalized();
 		Vec3 y = cross(z, x);
 
 		Mat4 result;
@@ -339,6 +347,9 @@ struct TextureDesc
 	int width = 0;
 	int height = 0;
 	TextureFormat format = TextureFormat::RGBA8;
+	// Source bytes per pixel when it differs from format (e.g. a 1-channel
+	// grayscale image labelled RGB8). 0 = derive from format.
+	int channels = 0;
 	const void* pixels = nullptr;
 	bool generateMipmaps = true;
 	bool repeat = true;
