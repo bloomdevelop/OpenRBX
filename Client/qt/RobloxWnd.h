@@ -111,7 +111,7 @@ private:
 	std::unique_ptr<RBX::Profiling::CodeProfiler> m_profiler;
 	std::unique_ptr<RBX::ViewBase> m_view;
 	std::unique_ptr<RBX::Adorn> m_adorn;
-	std::unique_ptr<RBX::Graphics::Renderer> m_renderer;
+	std::shared_ptr<RBX::Graphics::Renderer> m_renderer;
 	bool m_created;
 #ifndef _WIN32
 	QTimer* m_frameTimer = nullptr;

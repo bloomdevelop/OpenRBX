@@ -112,21 +112,28 @@ static void removeRunView(RBX::DataModel* dataModel, RBX::IRunView* runView)
 
 void CRobloxWnd::resizeRbxGfx(int cx, int cy)
 {
+	// cx/cy are physical (device) pixels: the renderer and its child
+	// window work in device pixels, while Adorn/GUI layout is in
+	// device-independent pixels.
 	if (!m_renderer) {
 		return;
 	}
 	m_renderer->resize(cx, cy);
 	if (RBX::AdornGL* adorn = dynamic_cast<RBX::AdornGL*>(m_adorn.get())) {
-		adorn->resize(cx, cy);
+		const double dpr = devicePixelRatioF();
+		adorn->resize(
+			std::max(1, static_cast<int>(std::lround(cx / dpr))),
+			std::max(1, static_cast<int>(std::lround(cy / dpr)))
+		);
 	}
 }
 
 void CRobloxWnd::createRbxGfxView()
 {
 	std::unique_ptr<RBX::ViewNew::View> view(new RBX::ViewNew::View(m_dataModel));
-	view->setRenderer(m_renderer.get());
+	view->setRenderer(m_renderer);
 	m_view = std::move(view);
-	m_adorn.reset(new RBX::AdornGL(m_renderer.get(), width(), height()));
+	m_adorn.reset(new RBX::AdornGL(m_renderer, width(), height()));
 }
 
 void CRobloxWnd::buildGui()
@@ -249,7 +256,12 @@ void CRobloxWnd::resizeEvent(QResizeEvent* event)
 {
 	QWidget::resizeEvent(event);
 	if (m_created) {
-		OnSize(event->size().width(), event->size().height());
+		// Qt sizes are device-independent; the renderer wants device pixels.
+		const double dpr = devicePixelRatioF();
+		OnSize(
+			std::max(1, static_cast<int>(std::lround(event->size().width() * dpr))),
+			std::max(1, static_cast<int>(std::lround(event->size().height() * dpr)))
+		);
 	}
 }
 
@@ -276,7 +288,9 @@ void CRobloxWnd::processMouse(RBX::UIEvent::EventType eventType, QMouseEvent* ev
 	}
 	if (m_dataModel) {
 		if (m_userInput && eventType != RBX::UIEvent::NO_EVENT) {
-			QPointF position = event->position() * devicePixelRatioF();
+			// Adorn/GUI coordinates are device-independent pixels, which is
+			// what Qt reports here; do not scale to device pixels.
+			QPointF position = event->position();
 			m_userInput->mouseMessage(eventType, G3D::Vector2(position.x(), position.y()));
 		}
 		update();
@@ -333,7 +347,9 @@ void CRobloxWnd::wheelEvent(QWheelEvent* event)
 	}
 	if (m_dataModel) {
 		if (m_userInput) {
-			QPointF position = event->position() * devicePixelRatioF();
+			// Adorn/GUI coordinates are device-independent pixels, which is
+			// what Qt reports here; do not scale to device pixels.
+			QPointF position = event->position();
 			m_userInput->mouseWheel(event->angleDelta().y() > 0, G3D::Vector2(position.x(), position.y()));
 		}
 		update();
@@ -389,7 +405,9 @@ void CRobloxWnd::destroyGraphics()
 	}
 	m_adorn.reset();
 	m_view.reset();
-	m_renderer->shutdown();
+	// No shutdown() here: textures/meshes in the DataModel may still hold
+	// shared refs to this renderer and release through it during their own
+	// destruction. ~Renderer (last ref) shuts the backend down.
 	m_renderer.reset();
 }
 
@@ -530,7 +548,7 @@ void CRobloxWnd::createRbxGfx(int cx, int cy)
 			continue;
 		}
 
-		std::unique_ptr<RBX::Graphics::Renderer> renderer(RBX::Graphics::createRenderer(backend));
+		std::shared_ptr<RBX::Graphics::Renderer> renderer(RBX::Graphics::createRenderer(backend));
 		if (!renderer) {
 			continue;
 		}
@@ -585,8 +603,9 @@ bool CRobloxWnd::create()
 	int cx = rect.right - rect.left;
 #else
 	winId();
-	int cy = height();
-	int cx = width();
+	const double dpr = devicePixelRatioF();
+	int cy = std::max(1, static_cast<int>(std::lround(height() * dpr)));
+	int cx = std::max(1, static_cast<int>(std::lround(width() * dpr)));
 #endif
 
 	try {
@@ -611,7 +630,13 @@ bool CRobloxWnd::create()
 	idleWindows.insert(this);
 	m_created = true;
 #ifndef _WIN32
-	OnSize(width(), height());
+	{
+		const double dpr = devicePixelRatioF();
+		OnSize(
+			std::max(1, static_cast<int>(std::lround(width() * dpr))),
+			std::max(1, static_cast<int>(std::lround(height() * dpr)))
+		);
+	}
 #endif
 	return true;
 }
@@ -656,6 +681,9 @@ void CRobloxWnd::render(bool draw2d)
 	if (!m_dataModel) {
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		if (m_renderer) {
+			m_renderer->swapBuffers();
+		}
 	}
 	else if (!m_view.get()) {
 		runViewValid(m_dataModel.get(), this);
