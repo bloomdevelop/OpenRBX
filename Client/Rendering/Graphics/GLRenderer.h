@@ -67,6 +67,9 @@ public:
 	MeshRef createMesh(const MeshData& data) override;
 	TextureRef createTexture(const TextureDesc& desc) override;
 	TextureRef createTextureCube(const TextureDesc faces[6]) override;
+	int maxHardwareLights() const override { return m_maxHardwareLights; }
+	void releaseMesh(const MeshRef& mesh) override;
+	void releaseTexture(const TextureRef& texture) override;
 	TextureRef loadTexture(const std::string& filename, bool repeat, bool mipmaps) override;
 
 	void drawMesh(
@@ -334,6 +337,7 @@ private:
 	std::array<Mat4, 4> m_cascadeViewProjections;
 	std::array<float, 4> m_cascadeSplits = {0.0f, 0.0f, 0.0f, 0.0f};
 	int m_activeCascadeCount = 1;
+	int m_maxHardwareLights = 8;
 	ShadowMap m_shadowMap;
 	bool m_shadowsActive = false;
 
@@ -348,6 +352,18 @@ private:
 	bool m_localStencilDeferred = false;
 	// 0 = full lighting, 1 = direct-only main pass, 2 = ambient-only pass.
 	int m_lightPassMode = 0;
+
+	// Recorded by begin2D; flushSprites builds its ortho from this size
+	// (device-independent pixels) rather than the context size.
+	int m_2dWidth = 0;
+	int m_2dHeight = 0;
+	// Frames to wait before retrying a failed shadow atlas creation.
+	int m_shadowRetryCountdown = 0;
+	// Readback staging FBO for readPixels scaling (see readPixels).
+	unsigned int m_readbackFramebuffer = 0;
+	unsigned int m_readbackTexture = 0;
+	int m_readbackWidth = 0;
+	int m_readbackHeight = 0;
 
 	std::vector<PendingSprite> m_pendingSprites;
 	std::vector<PendingMesh> m_pendingMeshes;

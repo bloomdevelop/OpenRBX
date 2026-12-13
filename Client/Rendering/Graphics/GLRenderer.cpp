@@ -83,6 +83,7 @@ uniform float u_shadowBias;
 uniform float u_shadowSlopeBias;
 uniform float u_shadowNormalBias;
 uniform vec2 u_shadowTexelSize;
+uniform float u_shadowPcfQuality;
 
 // Cascades share one atlas texture; each gets a matrix and a quadrant offset.
 uniform mat4 u_cascadeViewProjection[4];
@@ -174,7 +175,9 @@ float sampleCascade(int index, vec3 world, float bias, out vec3 transmission)
 	vec3 coord = clip.xyz / clip.w;
 	coord = coord * 0.5 + 0.5;
 	transmission = vec3(1.0);
-	if (coord.x < 0.0 || coord.x > 1.0 || coord.y < 0.0 || coord.y > 1.0 || coord.z > 1.0) {
+	// coord.z < 0 is behind the light eye; treat it as outside the map
+	// like the other bounds instead of sampling with a negative depth.
+	if (coord.x < 0.0 || coord.x > 1.0 || coord.y < 0.0 || coord.y > 1.0 || coord.z < 0.0 || coord.z > 1.0) {
 		return 1.0;
 	}
 
@@ -192,8 +195,38 @@ float sampleCascade(int index, vec3 world, float bias, out vec3 transmission)
 			transmission = vec3(1.0);
 		}
 	}
-	// One hardware compare tap: GL_LINEAR filtering averages a 2x2 block.
-	return shadow2D(u_shadowMap, vec3(uv, coord.z - bias)).r;
+	// Quality 1: one hardware compare tap (GL_LINEAR averages a 2x2 block).
+	// Qualities 2/3: explicit NEAREST taps (2x2 / 3x3) around the sample.
+	float center = shadow2D(u_shadowMap, vec3(uv, coord.z - bias)).r;
+	if (u_shadowPcfQuality > 2.5) {
+		float sum = center;
+		for (int oy = -1; oy <= 1; ++oy) {
+			for (int ox = -1; ox <= 1; ++ox) {
+				if (ox == 0 && oy == 0) {
+					continue;
+				}
+				sum += shadow2D(u_shadowMap, vec3(uv + vec2(ox, oy) * u_shadowTexelSize, coord.z - bias)).r;
+			}
+		}
+		return sum / 9.0;
+	}
+	if (u_shadowPcfQuality > 1.5) {
+		vec2 halfTexel = u_shadowTexelSize * 0.5;
+		float sum = center;
+		sum += shadow2D(u_shadowMap, vec3(uv + vec2(halfTexel.x, 0.0), coord.z - bias)).r;
+		sum += shadow2D(u_shadowMap, vec3(uv + vec2(0.0, halfTexel.y), coord.z - bias)).r;
+		sum += shadow2D(u_shadowMap, vec3(uv + halfTexel, coord.z - bias)).r;
+		return sum / 4.0;
+	}
+	return center;
+}
+
+float cascadeSplit(int index)
+{
+	if (index == 0) { return u_cascadeSplits.x; }
+	if (index == 1) { return u_cascadeSplits.y; }
+	if (index == 2) { return u_cascadeSplits.z; }
+	return u_cascadeSplits.w;
 }
 
 // Perspective local shadow (spot/surface): same depth-compare + tint gating
@@ -245,7 +278,7 @@ void main()
 	if (u_hasTexture) {
 		base *= texture2D(u_texture, v_uv);
 	}
-	if (u_alphaTest && base.a < (1.0 / 255.0)) {
+	if (u_alphaTest && base.a < 0.5) {
 		discard;
 	}
 
@@ -267,7 +300,14 @@ void main()
 				float slope = 1.0 - sun;
 				bias += u_shadowSlopeBias * slope;
 			}
-			vec3 shadowWorld = v_worldPosition + normal * u_shadowNormalBias;
+			// At grazing angles the shadow texel footprint stretches along
+			// the surface and a fixed normal offset barely moves the
+			// sample toward the light (its depth effect scales with
+			// dot(normal, sun)), so acne grows into long streaks along
+			// the light azimuth. Scale the offset up as the angle grows
+			// grazing, capped to keep receivers off nearby casters.
+			float normalBiasScale = clamp(1.0 / max(sun, 0.2), 1.0, 4.0);
+			vec3 shadowWorld = v_worldPosition + normal * (u_shadowNormalBias * normalBiasScale);
 			float viewDistance = length(v_worldPosition - u_cameraPosition);
 			int cascade = 0;
 			if (viewDistance > u_cascadeSplits.x) { cascade = 1; }
@@ -276,6 +316,16 @@ void main()
 			if (cascade >= u_cascadeCount) { cascade = u_cascadeCount - 1; }
 
 			shadow = sampleCascade(cascade, shadowWorld, bias, transmission);
+			if (cascade + 1 < u_cascadeCount) {
+				float split = cascadeSplit(cascade);
+				float blend = smoothstep(split * 0.9, split * 1.1, viewDistance);
+				if (blend > 0.0) {
+					vec3 nextTransmission = vec3(1.0);
+					float nextShadow = sampleCascade(cascade + 1, shadowWorld, bias, nextTransmission);
+					shadow = mix(shadow, nextShadow, blend);
+					transmission = mix(transmission, nextTransmission, blend);
+				}
+			}
 		}
 		// Opaque casters clear the depth compare; translucent ones leave it
 		// lit but write their colour into the atlas, tinting transmitted light.
@@ -289,7 +339,6 @@ void main()
 		vec3 localSpecular = vec3(0.0);
 		if (u_localLightCount > 0) {
 			vec3 localViewDir = normalize(u_cameraPosition - v_worldPosition);
-			vec3 localShadowWorld = v_worldPosition + normal * u_shadowNormalBias;
 			for (int li = 0; li < 8; ++li) {
 				if (li >= u_localLightCount) { break; }
 				vec4 lightPos4 = u_localLightPosition[li];
@@ -352,6 +401,10 @@ void main()
 				vec3 lightTransmission = vec3(1.0);
 				if (shadowMode > 0.5) {
 					int slot = int(shadowMode - 0.5);
+					// Same grazing-angle normal-bias scaling as the sun
+					// cascade above, against this light's diffuse term.
+					vec3 lightShadowWorld = v_worldPosition
+						+ normal * (u_shadowNormalBias * clamp(1.0 / max(diffuse, 0.2), 1.0, 4.0));
 					float bias = u_shadowBias;
 					if (u_shadowSlopeBias > 0.0) {
 						bias += u_shadowSlopeBias * (1.0 - diffuse);
@@ -360,29 +413,29 @@ void main()
 						// Cube distances are 8-bit: widen the bias a little.
 						float cubeBias = bias * 4.0 + 0.002;
 						if (slot == 0) {
-							lightShadow = sampleLocalCube(u_localCubeDepth0, u_localCubeColor0, u_localCubeTintDepth0, lightPos, lightRange, localShadowWorld, cubeBias, lightTransmission);
+							lightShadow = sampleLocalCube(u_localCubeDepth0, u_localCubeColor0, u_localCubeTintDepth0, lightPos, lightRange, lightShadowWorld, cubeBias, lightTransmission);
 						}
 						else if (slot == 1) {
-							lightShadow = sampleLocalCube(u_localCubeDepth1, u_localCubeColor1, u_localCubeTintDepth1, lightPos, lightRange, localShadowWorld, cubeBias, lightTransmission);
+							lightShadow = sampleLocalCube(u_localCubeDepth1, u_localCubeColor1, u_localCubeTintDepth1, lightPos, lightRange, lightShadowWorld, cubeBias, lightTransmission);
 						}
 						else if (slot == 2) {
-							lightShadow = sampleLocalCube(u_localCubeDepth2, u_localCubeColor2, u_localCubeTintDepth2, lightPos, lightRange, localShadowWorld, cubeBias, lightTransmission);
+							lightShadow = sampleLocalCube(u_localCubeDepth2, u_localCubeColor2, u_localCubeTintDepth2, lightPos, lightRange, lightShadowWorld, cubeBias, lightTransmission);
 						}
 						else {
-							lightShadow = sampleLocalCube(u_localCubeDepth3, u_localCubeColor3, u_localCubeTintDepth3, lightPos, lightRange, localShadowWorld, cubeBias, lightTransmission);
+							lightShadow = sampleLocalCube(u_localCubeDepth3, u_localCubeColor3, u_localCubeTintDepth3, lightPos, lightRange, lightShadowWorld, cubeBias, lightTransmission);
 						}
 					}
 					else if (slot == 0) {
-						lightShadow = sampleLocalPerspective(u_localShadowMap0, u_localShadowColor0, u_localShadowTintDepth0, u_localShadowTintEnabled0, u_localShadowViewProjection0, localShadowWorld, bias, lightTransmission);
+						lightShadow = sampleLocalPerspective(u_localShadowMap0, u_localShadowColor0, u_localShadowTintDepth0, u_localShadowTintEnabled0, u_localShadowViewProjection0, lightShadowWorld, bias, lightTransmission);
 					}
 					else if (slot == 1) {
-						lightShadow = sampleLocalPerspective(u_localShadowMap1, u_localShadowColor1, u_localShadowTintDepth1, u_localShadowTintEnabled1, u_localShadowViewProjection1, localShadowWorld, bias, lightTransmission);
+						lightShadow = sampleLocalPerspective(u_localShadowMap1, u_localShadowColor1, u_localShadowTintDepth1, u_localShadowTintEnabled1, u_localShadowViewProjection1, lightShadowWorld, bias, lightTransmission);
 					}
 					else if (slot == 2) {
-						lightShadow = sampleLocalPerspective(u_localShadowMap2, u_localShadowColor2, u_localShadowTintDepth2, u_localShadowTintEnabled2, u_localShadowViewProjection2, localShadowWorld, bias, lightTransmission);
+						lightShadow = sampleLocalPerspective(u_localShadowMap2, u_localShadowColor2, u_localShadowTintDepth2, u_localShadowTintEnabled2, u_localShadowViewProjection2, lightShadowWorld, bias, lightTransmission);
 					}
 					else {
-						lightShadow = sampleLocalPerspective(u_localShadowMap3, u_localShadowColor3, u_localShadowTintDepth3, u_localShadowTintEnabled3, u_localShadowViewProjection3, localShadowWorld, bias, lightTransmission);
+						lightShadow = sampleLocalPerspective(u_localShadowMap3, u_localShadowColor3, u_localShadowTintDepth3, u_localShadowTintEnabled3, u_localShadowViewProjection3, lightShadowWorld, bias, lightTransmission);
 					}
 				}
 				vec3 radiance = lightColor4.rgb * (attenuation * coneFactor * lightShadow) * lightTransmission;
@@ -563,6 +616,8 @@ void main()
 {
 	v_direction = a_position;
 	gl_Position = u_viewProjection * vec4(a_position * u_scale + u_cameraPosition, 1.0);
+	// Pin to the far plane so distant geometry is never behind the shell.
+	gl_Position.z = gl_Position.w;
 }
 )";
 
@@ -737,6 +792,17 @@ std::string translateShader(const char* source, bool vertex, ShaderDialect diale
 		replaceAll(result, "varying ", vertex ? "out " : "in ");
 		replaceAll(result, "texture2D(", "texture(");
 		replaceAll(result, "textureCube(", "texture(");
+		// Sampler function parameters (sampleLocalPerspective/sampleLocalCube)
+		// have no default precision in GLSL ES 3.00 fragment shaders, unlike
+		// the uniforms below; Mesa rejects the mesh shader outright without
+		// an explicit qualifier on sampler2DShadow parameters. This must run
+		// before the uniform replacements, which would otherwise double up.
+		replaceAll(result, "\tsampler2DShadow ", "\thighp sampler2DShadow ");
+		replaceAll(result, "\tsamplerCube ", "\thighp samplerCube ");
+		replaceAll(result, "(sampler2DShadow ", "(highp sampler2DShadow ");
+		replaceAll(result, ", sampler2DShadow ", ", highp sampler2DShadow ");
+		replaceAll(result, "(samplerCube ", "(highp samplerCube ");
+		replaceAll(result, ", samplerCube ", ", highp samplerCube ");
 		replaceAll(result, "uniform sampler2D", "uniform highp sampler2D");
 		replaceAll(result, "uniform samplerCube", "uniform highp samplerCube");
 		replaceShadowCompare(result, "texture");
@@ -840,6 +906,24 @@ bool validTextureSize(const TextureDesc& desc)
 		   static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height) <= maxPixels;
 }
 
+// GL_RGBA8 is a sized ES3/desktop format; GLES2 only accepts GL_RGBA.
+GLenum colorTextureInternalFormat(ShaderDialect dialect)
+{
+	return dialect == ShaderDialect::GLES2 ? GL_RGBA : GL_RGBA8;
+}
+
+int queryGLInteger(unsigned int name)
+{
+	using GetIntegervProc = void (*)(unsigned int, int*);
+	auto getIntegerv = reinterpret_cast<GetIntegervProc>(GL::platformGetProcAddress()("glGetIntegerv"));
+	if (!getIntegerv) {
+		return 0;
+	}
+	int value = 0;
+	getIntegerv(name, &value);
+	return value;
+}
+
 std::vector<unsigned char> convertToRGBA(const TextureDesc& desc)
 {
 	const std::size_t pixelCount = static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height);
@@ -850,6 +934,26 @@ std::vector<unsigned char> convertToRGBA(const TextureDesc& desc)
 	}
 
 	const unsigned char* source = static_cast<const unsigned char*>(desc.pixels);
+	if (desc.channels == 1) {
+		// Grayscale source mislabelled by format: replicate, opaque.
+		for (std::size_t i = 0; i < pixelCount; ++i) {
+			result[i * 4 + 0] = source[i];
+			result[i * 4 + 1] = source[i];
+			result[i * 4 + 2] = source[i];
+			result[i * 4 + 3] = 255;
+		}
+		return result;
+	}
+	if (desc.channels == 2) {
+		// Luminance+alpha source.
+		for (std::size_t i = 0; i < pixelCount; ++i) {
+			result[i * 4 + 0] = source[i * 2 + 0];
+			result[i * 4 + 1] = source[i * 2 + 0];
+			result[i * 4 + 2] = source[i * 2 + 0];
+			result[i * 4 + 3] = source[i * 2 + 1];
+		}
+		return result;
+	}
 	switch (desc.format) {
 	case TextureFormat::RGBA8:
 		std::memcpy(result.data(), source, pixelCount * 4);
@@ -1222,6 +1326,7 @@ struct GLRenderer::MeshShader
 	GLint shadowSlopeBias = -1;
 	GLint shadowNormalBias = -1;
 	GLint shadowTexelSize = -1;
+	GLint shadowPcfQuality = -1;
 	// Local lights. Arrays are indexed only by the constant-bounded loop in
 	// the fragment shader; shadow slots dispatch by explicit branches
 	// because sampler arrays cannot be indexed by a data-driven slot.
@@ -1364,6 +1469,9 @@ bool GLRenderer::attach(void* nativeParent, int width, int height, int samples)
 	GLint stencilBits = 0;
 	glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
 	m_stencilBits = std::max(0, static_cast<int>(stencilBits));
+	if (const int queriedLights = queryGLInteger(0x0D31 /* GL_MAX_LIGHTS */); queriedLights > 0) {
+		m_maxHardwareLights = queriedLights;
+	}
 
 	createShaders();
 	if (!m_meshShader || !m_skyShader || !m_spriteShader || !m_meshShader->program || !m_skyShader->program ||
@@ -1435,6 +1543,16 @@ void GLRenderer::shutdown()
 	destroyShaders();
 	destroyPostShader();
 	destroySceneFramebuffer();
+	if (m_readbackFramebuffer && shadowDeleteFramebuffers) {
+		shadowDeleteFramebuffers(1, &m_readbackFramebuffer);
+		m_readbackFramebuffer = 0;
+	}
+	if (m_readbackTexture) {
+		glDeleteTextures(1, &m_readbackTexture);
+		m_readbackTexture = 0;
+	}
+	m_readbackWidth = 0;
+	m_readbackHeight = 0;
 
 	m_whiteTextureRef.reset();
 	m_whiteCubeTextureRef.reset();
@@ -1445,13 +1563,122 @@ void GLRenderer::shutdown()
 	m_initialised = false;
 }
 
+namespace {
+
+// Mesh fragment shader variant for contexts with few texture units. The
+// full program uses 29 samplers (5 base + 4 perspective slots x3 + 4 cube
+// slots x3); ES 3.0 only guarantees 16. Dropping cube shadows costs 12,
+// each perspective slot 3 more. Only applied when the context reports
+// fewer than 29 units, so capable drivers compile the original shader.
+std::string meshFragmentForTextureUnits(int units)
+{
+	const std::string source = meshFragmentShader;
+	if (units >= 29) {
+		return source;
+	}
+	const bool dropCube = true;
+	const bool dropPersp3 = units < 17;
+	const bool dropAllPersp = units < 14;
+
+	std::vector<std::string> lines;
+	std::size_t start = 0;
+	while (start < source.size()) {
+		const std::size_t nl = source.find('\n', start);
+		if (nl == std::string::npos) {
+			lines.push_back(source.substr(start));
+			break;
+		}
+		lines.push_back(source.substr(start, nl - start));
+		start = nl + 1;
+	}
+	const auto contains = [](const std::string& line, const char* needle) {
+		return line.find(needle) != std::string::npos;
+	};
+	const auto droppedSampler = [&](const std::string& line) {
+		if (line.find("uniform sampler") == std::string::npos) {
+			return false;
+		}
+		if (dropCube && (contains(line, "u_localCubeDepth") || contains(line, "u_localCubeColor") ||
+						 contains(line, "u_localCubeTintDepth"))) {
+			return true;
+		}
+		if (dropPersp3 && (contains(line, "u_localShadowMap3") || contains(line, "u_localShadowColor3") ||
+						   contains(line, "u_localShadowTintDepth3"))) {
+			return true;
+		}
+		if (dropAllPersp) {
+			for (int slot = 0; slot < 3; ++slot) {
+				const std::string suffix = std::to_string(slot);
+				if (contains(line, ("u_localShadowMap" + suffix).c_str()) ||
+					contains(line, ("u_localShadowColor" + suffix).c_str()) ||
+					contains(line, ("u_localShadowTintDepth" + suffix).c_str())) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	std::vector<std::string> kept;
+	for (const std::string& line : lines) {
+		if (!droppedSampler(line)) {
+			kept.push_back(line);
+		}
+	}
+	lines = std::move(kept);
+	const auto findLine = [&](const char* needle, std::size_t from) {
+		for (std::size_t i = from; i < lines.size(); ++i) {
+			if (contains(lines[i], needle)) {
+				return i;
+			}
+		}
+		return lines.size();
+	};
+
+	if (dropCube) {
+		const std::size_t cubeBegin = findLine("if (lightType == 0) {", 0);
+		const std::size_t perspBegin = findLine("else if (slot == 0) {", cubeBegin);
+		if (cubeBegin < lines.size() && perspBegin < lines.size()) {
+			lines.erase(lines.begin() + cubeBegin, lines.begin() + perspBegin);
+			auto& first = lines[cubeBegin];
+			const std::size_t at = first.find("else if (slot == 0)");
+			if (at != std::string::npos) {
+				first.replace(at, std::string("else if (slot == 0)").size(), "if (lightType != 0 && slot == 0)");
+			}
+		}
+	}
+	if (dropPersp3) {
+		const std::size_t sample3 = findLine("sampleLocalPerspective(u_localShadowMap3", 0);
+		if (sample3 < lines.size() && sample3 > 0 && sample3 + 1 < lines.size()) {
+			lines.erase(lines.begin() + sample3 - 1, lines.begin() + sample3 + 2);
+		}
+	}
+	if (dropAllPersp) {
+		const std::size_t chainBegin = findLine("if (lightType != 0 && slot == 0) {", 0);
+		const std::size_t sample2 = findLine("sampleLocalPerspective(u_localShadowMap2", chainBegin);
+		if (chainBegin < lines.size() && sample2 < lines.size() && sample2 + 1 < lines.size()) {
+			lines.erase(lines.begin() + chainBegin, lines.begin() + sample2 + 2);
+		}
+	}
+
+	std::string result;
+	for (const std::string& line : lines) {
+		result += line;
+		result += '\n';
+	}
+	return result;
+}
+
+} // namespace
+
 void GLRenderer::createShaders()
 {
 	std::string error;
 
 	m_meshShader = std::make_unique<MeshShader>();
 	const char* meshAttributes[] = {"a_position", "a_normal", "a_uv", "a_color"};
-	m_meshShader->program = linkProgram(meshVertexShader, meshFragmentShader, meshAttributes, 4, error, m_dialect);
+	const int textureUnits = queryGLInteger(0x8872 /* GL_MAX_TEXTURE_IMAGE_UNITS */);
+	const std::string meshFragment = meshFragmentForTextureUnits(textureUnits > 0 ? textureUnits : 29);
+	m_meshShader->program = linkProgram(meshVertexShader, meshFragment.c_str(), meshAttributes, 4, error, m_dialect);
 	if (!m_meshShader->program) {
 		StandardOut::singleton()->print(MESSAGE_ERROR, "OpenGL mesh shader: %s", error.c_str());
 		return;
@@ -1484,6 +1711,7 @@ void GLRenderer::createShaders()
 	m_meshShader->shadowSlopeBias = uniform(m_meshShader->program, "u_shadowSlopeBias");
 	m_meshShader->shadowNormalBias = uniform(m_meshShader->program, "u_shadowNormalBias");
 	m_meshShader->shadowTexelSize = uniform(m_meshShader->program, "u_shadowTexelSize");
+	m_meshShader->shadowPcfQuality = uniform(m_meshShader->program, "u_shadowPcfQuality");
 	m_meshShader->localLightCount = uniform(m_meshShader->program, "u_localLightCount");
 	m_meshShader->localLightOnlyIndex = uniform(m_meshShader->program, "u_localLightOnlyIndex");
 	m_meshShader->lightPassMode = uniform(m_meshShader->program, "u_lightPassMode");
@@ -1514,7 +1742,8 @@ void GLRenderer::createShaders()
 	m_meshShader->reflect = uniform(m_meshShader->program, "u_reflect");
 	m_meshShader->envMap = uniform(m_meshShader->program, "u_envMap");
 
-	createShadows();
+	// Shadow atlas is created lazily on the first endFrame (see there) so a
+	// failed allocation at attach does not disable shadows for the session.
 
 	m_skyShader = std::make_unique<SkyShader>();
 	const char* skyAttributes[] = {"a_position"};
@@ -1714,10 +1943,14 @@ bool GLRenderer::createShadows()
 		m_shadowShader->shadowTint = uniform(m_shadowShader->programTinted, "u_shadowTint");
 	}
 
-	const int size = std::clamp(m_light.shadowMapSize, 256, 4096);
+	int size = std::clamp(m_light.shadowMapSize, 256, 4096);
 	const int cascadeCount = std::clamp(m_light.shadowCascadeCount, 1, 4);
 	const int columns = cascadeCount > 1 ? 2 : 1;
 	const int rows = cascadeCount > 2 ? 2 : 1;
+	if (const int maxTextureSize = queryGLInteger(0x0D33 /* GL_MAX_TEXTURE_SIZE */); maxTextureSize > 0) {
+		size = std::min(size, maxTextureSize / std::max(columns, rows));
+		size = std::max(size, 1);
+	}
 	glGenTextures(1, &m_shadowMap.texture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.texture);
 	glTexImage2D(
@@ -1728,7 +1961,7 @@ bool GLRenderer::createShadows()
 		size * rows,
 		0,
 		GL_DEPTH_COMPONENT,
-		GL_UNSIGNED_INT,
+		GL_UNSIGNED_SHORT,
 		nullptr
 	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -1742,7 +1975,9 @@ bool GLRenderer::createShadows()
 	// multiply their rgb into it so receivers can tint transmitted sunlight.
 	glGenTextures(1, &m_shadowMap.colorTexture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.colorTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size * columns, size * rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexImage2D(
+		GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), size * columns, size * rows, 0, GL_RGBA,
+		GL_UNSIGNED_BYTE, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1958,7 +2193,7 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 				glTexImage2D(
 					GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
 					0,
-					GL_RGBA8,
+					colorTextureInternalFormat(m_dialect),
 					size,
 					size,
 					0,
@@ -2009,7 +2244,7 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		glGenTextures(1, &map.texture);
 		glBindTexture(GL_TEXTURE_2D, map.texture);
 		glTexImage2D(
-			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr
 		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -2020,7 +2255,7 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 
 		glGenTextures(1, &map.colorTexture);
 		glBindTexture(GL_TEXTURE_2D, map.colorTexture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexImage2D(GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2045,7 +2280,7 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 		glGenTextures(1, &map.tintDepthTexture);
 		glBindTexture(GL_TEXTURE_2D, map.tintDepthTexture);
 		glTexImage2D(
-			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr
 		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -2269,7 +2504,9 @@ void GLRenderer::renderLocalShadowPass()
 				shadowBindFramebuffer(GL_FRAMEBUFFER, map.cubeColorFramebuffer);
 				shadowFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, target, map.cubeColorTexture, 0);
 				glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-				glClear(GL_COLOR_BUFFER_BIT);
+				clearDepth(1.0f);
+				setDepthWrite(true);
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 				setDepthWrite(false);
 				setPolygonOffset(0.0f, 0.0f);
@@ -2381,7 +2618,10 @@ void GLRenderer::createSceneFramebuffer()
 	destroySceneFramebuffer();
 	m_renderWidth = m_viewportWidth;
 	m_renderHeight = m_viewportHeight;
-	const bool postActive = m_toneMapping || m_depthBlur;
+	// A requested-but-unavailable post program must not divert rendering
+	// into a scene FBO that then has no presentation path.
+	const bool postActive =
+		(m_toneMapping || m_depthBlur) && m_postShader && m_postShader->program != 0;
 
 	// Cap internal scene pixels: fragment cost scales with window area and
 	// integrated GPUs cannot hold 60fps at large windows. The 2D pass still
@@ -2410,7 +2650,9 @@ void GLRenderer::createSceneFramebuffer()
 
 	glGenTextures(1, &m_sceneColorTexture);
 	glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_renderWidth, m_renderHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexImage2D(
+		GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), m_renderWidth, m_renderHeight, 0, GL_RGBA,
+		GL_UNSIGNED_BYTE, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2420,7 +2662,7 @@ void GLRenderer::createSceneFramebuffer()
 	// selected; the default framebuffer already has one from GLContext.
 	bool useDepthStencilTexture = false;
 	const bool needDepthTexture = postActive && m_depthBlur && m_dialect != ShaderDialect::GLES2;
-	if (m_stencilBits > 0 && loadRenderbufferFunctions() && !needDepthTexture) {
+	if (m_stencilBits > 0 && m_dialect != ShaderDialect::GLES2 && loadRenderbufferFunctions() && !needDepthTexture) {
 		genRenderbuffers(1, &m_sceneDepthStencilBuffer);
 		bindRenderbuffer(GL_RENDERBUFFER, m_sceneDepthStencilBuffer);
 		renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_renderWidth, m_renderHeight);
@@ -2636,6 +2878,40 @@ int GLRenderer::height() const
 	return m_context.height();
 }
 
+void GLRenderer::releaseMesh(const MeshRef& meshRef)
+{
+	auto mesh = std::dynamic_pointer_cast<GLMesh>(meshRef);
+	if (!mesh || !m_initialised) {
+		return;
+	}
+	m_context.makeCurrent();
+	if (m_attribBuffer == mesh->vertexBuffer) {
+		m_attribStateValid = false;
+	}
+	if (m_boundArrayBuffer == mesh->vertexBuffer) {
+		m_boundArrayBuffer = ~0u;
+	}
+	if (m_boundElementBuffer == mesh->indexBuffer) {
+		m_boundElementBuffer = ~0u;
+	}
+	// Dropping the renderer's strong ref runs ~GLMesh, which deletes the
+	// GL buffers. Callers must drop their own refs before calling this.
+	std::erase(m_meshes, mesh);
+}
+
+void GLRenderer::releaseTexture(const TextureRef& textureRef)
+{
+	auto texture = std::dynamic_pointer_cast<GLTexture>(textureRef);
+	if (!texture || !m_initialised) {
+		return;
+	}
+	if (texture == m_whiteTextureRef || texture == m_whiteCubeTextureRef) {
+		return;
+	}
+	m_context.makeCurrent();
+	std::erase(m_textures, texture);
+}
+
 TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 {
 	if (!m_initialised || !validTextureSize(desc)) {
@@ -2655,7 +2931,9 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
 	if (desc.generateMipmaps) {
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc.width, desc.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), desc.width, desc.height, 0, GL_RGBA,
+			GL_UNSIGNED_BYTE, pixels.data());
 		if (GL::GenerateMipmap) {
 			GL::GenerateMipmap(GL_TEXTURE_2D);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -2665,7 +2943,9 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 		}
 	}
 	else {
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, desc.width, desc.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), desc.width, desc.height, 0, GL_RGBA,
+			GL_UNSIGNED_BYTE, pixels.data());
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, desc.nearest ? GL_NEAREST : GL_LINEAR);
 	}
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, desc.nearest ? GL_NEAREST : GL_LINEAR);
@@ -2684,6 +2964,10 @@ TextureRef GLRenderer::createTextureCube(const TextureDesc faces[6])
 	}
 	for (int face = 0; face < 6; ++face) {
 		if (!validTextureSize(faces[face])) {
+			return nullptr;
+		}
+		// GL cube maps require identical face dimensions for completeness.
+		if (faces[face].width != faces[0].width || faces[face].height != faces[0].height) {
 			return nullptr;
 		}
 	}
@@ -2718,7 +3002,7 @@ TextureRef GLRenderer::createTextureCube(const TextureDesc faces[6])
 		glTexImage2D(
 			targets[face],
 			0,
-			GL_RGBA8,
+			colorTextureInternalFormat(m_dialect),
 			faces[face].width,
 			faces[face].height,
 			0,
@@ -2746,12 +3030,18 @@ TextureRef GLRenderer::loadTexture(const std::string& filename, bool repeat, boo
 		desc.height = image.height;
 		desc.format = image.channels == 4 ? TextureFormat::RGBA8 : TextureFormat::RGB8;
 		desc.pixels = image.byte();
+		desc.channels = image.channels;
 		desc.generateMipmaps = mipmaps;
 		desc.repeat = repeat;
 		return createTexture(desc);
 	}
 	catch (const std::exception& e) {
 		StandardOut::singleton()->print(MESSAGE_WARNING, "Could not load texture %s: %s", filename.c_str(), e.what());
+		return nullptr;
+	}
+	catch (...) {
+		// GImage::Error is not a std::exception.
+		StandardOut::singleton()->print(MESSAGE_WARNING, "Could not load texture %s", filename.c_str());
 		return nullptr;
 	}
 }
@@ -2771,7 +3061,9 @@ MeshRef GLRenderer::createMeshInternal(const MeshData& data, bool persistent)
 	auto mesh = std::make_shared<GLMesh>();
 	computeBounds(data, mesh->m_bounds);
 	mesh->indexCount = static_cast<GLsizei>(data.indices.size());
-	mesh->shadowGeometry = buildShadowGeometry(data);
+	// Stencil volumes are the only consumer; building this per mesh is
+	// wasted work for the (default) shadow-map path.
+	mesh->shadowGeometry = m_light.shadowTechnique == ShadowTechnique::Stencil ? buildShadowGeometry(data) : nullptr;
 
 	glGenBuffers(1, &mesh->vertexBuffer);
 	glBindBuffer(GL_ARRAY_BUFFER, mesh->vertexBuffer);
@@ -2898,7 +3190,7 @@ void GLRenderer::renderShadowPass()
 	// Only quality 1 uses hardware 2x2 PCF. Explicit multi-tap kernels sample
 	// with NEAREST: LINEAR would turn each tap into four depth compares.
 	bindTextureCached(0, GL_TEXTURE_2D, m_shadowMap.texture);
-	GLint shadowFilter = m_light.shadowPcfQuality > 0 ? GL_LINEAR : GL_NEAREST;
+	GLint shadowFilter = m_light.shadowPcfQuality == 1 ? GL_LINEAR : GL_NEAREST;
 	if (m_shadowFilterApplied != shadowFilter) {
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, shadowFilter);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, shadowFilter);
@@ -2919,7 +3211,7 @@ void GLRenderer::renderShadowPass()
 	Vec3 forward(-view[2], -view[6], -view[10]);
 	float distance = m_light.shadowDistance;
 	if (forward.y < -0.01f) {
-		distance = std::clamp(-m_camera.position.y / forward.y * 1.25f, 4.0f, distance);
+		distance = std::clamp(-m_camera.position.y / forward.y * 1.25f, std::min(4.0f, distance), distance);
 	}
 	distance = std::max(distance, m_camera.nearPlane + 1.0f);
 
@@ -3797,6 +4089,14 @@ void GLRenderer::renderStencilLocalLights()
 			if (dot(delta, delta) > rangeSq) {
 				continue;
 			}
+			// A light parented to a part sits inside that part's bounds.
+			// Its closed radial volume would shadow the entire scene
+			// (the shadow-map path avoids this because the part's faces
+			// are back-facing from inside and culled), so the containing
+			// caster must not block its own light.
+			if (dot(delta, delta) == 0.0f) {
+				continue;
+			}
 			casters.push_back({&pending, 0});
 		}
 
@@ -3885,7 +4185,20 @@ void GLRenderer::endFrame()
 
 	m_shadowsActive = false;
 	const bool wantShadows = m_light.shadowsEnabled && m_light.shadowTechnique != ShadowTechnique::None;
-	const bool wantStencil = wantShadows && m_light.shadowTechnique == ShadowTechnique::Stencil;
+	// Stencil volumes are retained for experimentation but are not used:
+	// depth-fail counting leaks along every volume wall that intersects a
+	// receiver, which on studded brick geometry (thousands of small
+	// silhouette prisms) turns into long scratch/streak artifacts across
+	// floors and walls, and local lights inside their own part are
+	// over-shadowed by that part's volume. Shadow maps handle all of
+	// these cases, so the Stencil technique falls back to them here.
+	const bool wantStencil = false;
+	if (wantShadows && m_light.shadowTechnique == ShadowTechnique::Stencil && !m_stencilWarningShown) {
+		StandardOut::singleton()->print(
+			MESSAGE_WARNING, "OpenGL renderer: stencil shadows are unavailable, using shadow maps"
+		);
+		m_stencilWarningShown = true;
+	}
 	const bool hasStencilTarget = m_sceneFramebuffer ? m_sceneHasStencil : m_stencilBits > 0;
 	const bool stencilShadows = wantStencil && hasStencilTarget && m_stencilShader && m_stencilShader->volumeProgram &&
 								m_stencilShader->modulateProgram;
@@ -3896,9 +4209,19 @@ void GLRenderer::endFrame()
 		m_stencilWarningShown = true;
 	}
 	m_localStencilDeferred = stencilShadows;
-	if (!stencilShadows && wantShadows && m_shadowMap.framebuffer && !m_pendingMeshes.empty()) {
-		renderShadowPass();
-		renderLocalShadowPass();
+	if (!stencilShadows && wantShadows && !m_pendingMeshes.empty()) {
+		if (!m_shadowMap.framebuffer) {
+			// Lazy creation with throttled retry: a transient allocation
+			// failure must not lose shadows until restart.
+			if (m_shadowRetryCountdown-- <= 0) {
+				m_shadowRetryCountdown = 120;
+				createShadows();
+			}
+		}
+		if (m_shadowMap.framebuffer) {
+			renderShadowPass();
+			renderLocalShadowPass();
+		}
 	}
 	// Frame-constant uniforms (view/projection, light, cascade atlas) are
 	// uploaded once here; per-draw state lives in drawIndexed.
@@ -4095,7 +4418,7 @@ void GLRenderer::endFrame()
 		if (++frames >= 120) {
 			std::fprintf(
 				stderr,
-				"[RBX_PROFILE_RENDER] %.2f ms/frame (endFrame CPU, %d draws, %d tris)\n",
+				"[RBX_PROFILE_RENDER] %.2f ms/frame (endFrame CPU, %llu draws, %llu tris)\n",
 				totalMs / frames,
 				m_statistics.drawCalls,
 				m_statistics.triangles
@@ -4210,8 +4533,12 @@ void GLRenderer::setSkyBox(const TextureRef& cubeMap)
 		return;
 	}
 	m_context.makeCurrent();
+	TextureRef previous = m_skyBoxTexture;
 	m_skyBoxTexture = cubeMap;
 	m_skyBox = cubeMap ? static_cast<GLTexture*>(cubeMap.get())->id : 0;
+	if (previous && previous != cubeMap) {
+		releaseTexture(previous);
+	}
 }
 
 void GLRenderer::clearSkyBox()
@@ -4227,9 +4554,16 @@ void GLRenderer::clearSkyBox()
 void GLRenderer::setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays)
 {
 	// Textures arrive already uploaded by loadTexture; only the refs are kept.
-	m_sunTexture = sun;
-	m_moonTexture = moon;
-	m_sunRaysTexture = sunRays;
+	const auto replace = [this](TextureRef& slot, const TextureRef& next) {
+		TextureRef previous = slot;
+		slot = next;
+		if (previous && previous != next) {
+			releaseTexture(previous);
+		}
+	};
+	replace(m_sunTexture, sun);
+	replace(m_moonTexture, moon);
+	replace(m_sunRaysTexture, sunRays);
 }
 
 void GLRenderer::ensureCelestialMeshes()
@@ -4365,7 +4699,10 @@ void GLRenderer::drawCelestials()
 			Mat4::fromBasis(
 				Vec3(starScale, 0.0f, 0.0f), Vec3(0.0f, starScale, 0.0f), Vec3(0.0f, 0.0f, starScale), m_camera.position
 			),
-			false
+			false,
+			// Origin coincides with the camera (sort distance 0 would draw
+			// stars last, over transparents); force them behind everything.
+			m_camera.farPlane * m_camera.farPlane * 4.0f
 		);
 	}
 }
@@ -4434,8 +4771,10 @@ void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
 	if (m_attribStateValid && m_attribLayout == layout && m_attribBuffer == vertexBuffer) {
 		return;
 	}
-	const GLsizei stride =
-		layout == AttribLayout::Position ? static_cast<GLsizei>(sizeof(Vec3)) : static_cast<GLsizei>(sizeof(Vertex));
+	// The post quad buffer is packed vec2[4], not Vertex records.
+	const GLsizei stride = layout == AttribLayout::Position ? static_cast<GLsizei>(sizeof(Vec3))
+		: layout == AttribLayout::Post ? static_cast<GLsizei>(2 * sizeof(float))
+									 : static_cast<GLsizei>(sizeof(Vertex));
 	auto attrib = [stride](int index, GLint size, GLenum type, GLboolean normalized, std::size_t offset) {
 		glEnableVertexAttribArray(index);
 		glVertexAttribPointer(index, size, type, normalized, stride, reinterpret_cast<void*>(offset));
@@ -4576,6 +4915,9 @@ void GLRenderer::clearDepth(float value)
 	if (GL::ClearDepthf) {
 		GL::ClearDepthf(value);
 	}
+	else if (GL::ClearDepth) {
+		GL::ClearDepth(static_cast<double>(value));
+	}
 }
 
 void GLRenderer::uploadLocalLightUniforms(int onlyIndex)
@@ -4692,6 +5034,7 @@ void GLRenderer::uploadFrameUniforms()
 	float texelX = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.columns));
 	float texelY = 1.0f / static_cast<float>(std::max(1, m_shadowMap.size * m_shadowMap.rows));
 	glUniform2f(shader.shadowTexelSize, texelX, texelY);
+	glUniform1f(shader.shadowPcfQuality, static_cast<float>(m_light.shadowPcfQuality));
 	glUniform1i(shader.cascadeCount, m_activeCascadeCount);
 	if (m_shadowsActive) {
 		glUniformMatrix4fv(shader.cascadeViewProjection, 4, GL_FALSE, m_cascadeViewProjections[0].m);
@@ -4891,8 +5234,8 @@ void GLRenderer::begin2D(int width, int height)
 	if (!m_initialised) {
 		return;
 	}
-	(void) width;
-	(void) height;
+	m_2dWidth = width > 0 ? width : m_context.width();
+	m_2dHeight = height > 0 ? height : m_context.height();
 	m_context.makeCurrent();
 	m_pendingSprites.clear();
 }
@@ -4937,7 +5280,12 @@ void GLRenderer::flushSprites()
 	}
 
 	Mat4 projection = Mat4::ortho(
-		0.0f, static_cast<float>(m_context.width()), 0.0f, static_cast<float>(m_context.height()), -1.0f, 1.0f
+		0.0f,
+		static_cast<float>(m_2dWidth > 0 ? m_2dWidth : m_context.width()),
+		0.0f,
+		static_cast<float>(m_2dHeight > 0 ? m_2dHeight : m_context.height()),
+		-1.0f,
+		1.0f
 	);
 	// Convert to a top-left origin, y-down coordinate system.
 	projection.m[5] = -projection.m[5];
@@ -5063,8 +5411,76 @@ bool GLRenderer::readPixels(int x, int y, int width, int height, std::vector<std
 	m_context.makeCurrent();
 	rgba.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4, 0);
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_offscreen && m_sceneFramebuffer ? m_sceneFramebuffer : 0);
-	GL::ReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+	const bool useSceneFbo = m_offscreen && m_sceneFramebuffer != 0 && m_renderWidth > 0 && m_renderHeight > 0;
+	if (!useSceneFbo) {
+		if (!loadShadowFunctions() || !shadowBindFramebuffer) {
+			return false;
+		}
+		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+		GL::ReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+		invalidateStateCache();
+		return true;
+	}
+
+	// Offscreen presents the scaled scene FBO at the requested (unscaled)
+	// size, so map the request into FBO space and blit-scale the region
+	// into a staging FBO of exactly the requested size when it differs.
+	const int fullWidth = std::max(1, m_context.width());
+	const int fullHeight = std::max(1, m_context.height());
+	const int fx = std::clamp(x * m_renderWidth / fullWidth, 0, m_renderWidth);
+	const int fy = std::clamp(y * m_renderHeight / fullHeight, 0, m_renderHeight);
+	if (fx >= m_renderWidth || fy >= m_renderHeight) {
+		return false;
+	}
+	const int fw = std::clamp(width * m_renderWidth / fullWidth, 1, m_renderWidth - fx);
+	const int fh = std::clamp(height * m_renderHeight / fullHeight, 1, m_renderHeight - fy);
+
+	if (!loadShadowFunctions() || !shadowBindFramebuffer) {
+		return false;
+	}
+	if (fx == x && fy == y && fw == width && fh == height) {
+		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFramebuffer);
+		GL::ReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+		invalidateStateCache();
+		return true;
+	}
+	if (!loadBlitFunction() || !blitFramebuffer || !shadowGenFramebuffers || !shadowFramebufferTexture2D) {
+		return false;
+	}
+	if (m_readbackWidth != width || m_readbackHeight != height) {
+		if (m_readbackFramebuffer) {
+			shadowDeleteFramebuffers(1, &m_readbackFramebuffer);
+			m_readbackFramebuffer = 0;
+		}
+		if (m_readbackTexture) {
+			glDeleteTextures(1, &m_readbackTexture);
+			m_readbackTexture = 0;
+		}
+		glGenTextures(1, &m_readbackTexture);
+		glBindTexture(GL_TEXTURE_2D, m_readbackTexture);
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+			nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		shadowGenFramebuffers(1, &m_readbackFramebuffer);
+		shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_readbackFramebuffer);
+		shadowFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_readbackTexture, 0);
+		shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+		m_readbackWidth = width;
+		m_readbackHeight = height;
+	}
+	shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_sceneFramebuffer);
+	shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_readbackFramebuffer);
+	blitFramebuffer(fx, fy, fx + fw, fy + fh, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+	shadowBindFramebuffer(GL_READ_FRAMEBUFFER, m_readbackFramebuffer);
+	GL::ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+	shadowBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	shadowBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 	invalidateStateCache();
 	return true;
 }
