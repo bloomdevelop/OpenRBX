@@ -62,6 +62,13 @@ public:
 	 */
 	virtual TextureRef createTextureCube(const TextureDesc faces[6]) = 0;
 
+	/** Hardware light limit for legacy light-count clamping. */
+	virtual int maxHardwareLights() const { return 8; }
+
+	/** Frees GPU resources for a mesh/texture created by this renderer. */
+	virtual void releaseMesh(const MeshRef& mesh) {}
+	virtual void releaseTexture(const TextureRef& texture) {}
+
 	/**
 	 Loads an image file into a texture. Returns null when the file cannot be
 	 read. The image formats supported are those understood by G3D::GImage.
@@ -119,8 +126,9 @@ public:
 
 	/**
 	 * True when this backend implements the full legacy feature set
-	 * (post effects, tinted/stencil shadows and MSAA). Windowed creation
-	 * falls back when it returns false.
+	 * (post effects and tinted/stencil shadows). MSAA is not part of the
+	 * claim: the GL backend ignores sample requests (see attach()).
+	 * Windowed creation falls back when it returns false.
 	 */
 	virtual bool supportsFullParity() const { return true; }
 
@@ -173,12 +181,14 @@ public:
 
 /**
  Creates a renderer for the requested backend. Returns null when the backend
- is unavailable in this build or on this machine.
+ is unavailable in this build or on this machine. Shared ownership: scene
+ objects (textures, meshes, views) may outlive the window that created the
+ renderer, and their destructors release GPU resources through it.
  */
-Renderer* createRenderer(RendererBackend backend);
+std::shared_ptr<Renderer> createRenderer(RendererBackend backend);
 
 /** Creates an offscreen renderer of the given size. */
-Renderer* createOffscreenRenderer(int width, int height, RendererBackend backend);
+std::shared_ptr<Renderer> createOffscreenRenderer(int width, int height, RendererBackend backend);
 
 /** Human-readable name used by the settings UI and diagnostics. */
 const char* backendName(RendererBackend backend);
