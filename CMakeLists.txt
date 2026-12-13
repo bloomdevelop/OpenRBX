@@ -616,14 +616,6 @@ if (NOT ZIG_EXECUTABLE)
   message(FATAL_ERROR "zig is required to build the WebService (WebService)")
 endif()
 
-# The engine is loaded by Zig via dlopen, so every engine object file must be
-# position-independent (local-exec TLS relocations are illegal in a .so).
-foreach(engine_lib IN LISTS OPENRBX_ENGINE_LIBRARIES)
-  if (TARGET ${engine_lib})
-    set_property(TARGET ${engine_lib} PROPERTY POSITION_INDEPENDENT_CODE ON)
-  endif()
-endforeach()
-
 add_library(pfws_engine SHARED
   WebService/polyform_engine.cpp
   WebService/ThumbnailGenerator.cpp
@@ -752,6 +744,15 @@ foreach(lib rbxviewnew renderlibnew appdraw_rbxgfx)
   endif()
 endforeach()
 
+# The engine is loaded by Zig via dlopen, so every engine object file must be
+# position-independent (local-exec TLS relocations are illegal in a .so).
+# These three targets are created after the earlier engine libraries and are
+# removed from OPENRBX_ENGINE_LIBRARIES, so list them explicitly.
+foreach(engine_lib IN LISTS OPENRBX_ENGINE_LIBRARIES ITEMS rbxviewnew renderlibnew appdraw_rbxgfx)
+  if (TARGET ${engine_lib})
+    set_property(TARGET ${engine_lib} PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
+endforeach()
 
 set(OPENRBX_CLIENT_ENGINE_LIBRARIES)
 foreach(lib rbxviewnew renderlibnew network_client app appdraw_rbxgfx appdraw renderlib lua rbxgraphics)
