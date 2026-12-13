@@ -56,9 +56,13 @@ struct SceneUniform
 	float params[4];
 	float celestialParams[4];
 	LightUniform lights[kMaxLocalLights];
+	// Local-light shadow maps: view-projections for spot/surface slots and
+	// per-slot meta (filled for every slot, zero when unused).
+	float localShadowVP[4][16];
+	float localShadowMeta[4][4];
 };
 
-static_assert(sizeof(SceneUniform) == 1008, "Scene UBO must match the GLSL std140 block");
+static_assert(sizeof(SceneUniform) == 1328, "Scene UBO must match the GLSL std140 block");
 static_assert(sizeof(LightUniform) == 96, "Local light UBO layout");
 
 struct PushConstants
@@ -142,17 +146,20 @@ struct PipelineKey
 	bool doubleSided = false;
 	bool depthWrite = true;
 	bool depthTest = true;
+	bool polygonOffset = false;
 
 	bool operator<(const PipelineKey& other) const
 	{
-		return std::tie(kind, blend, textured, alphaTest, doubleSided, depthWrite, depthTest) < std::tie(
+		return std::tie(kind, blend, textured, alphaTest, doubleSided, depthWrite, depthTest, polygonOffset) <
+			   std::tie(
 																									other.kind,
 																									other.blend,
 																									other.textured,
 																									other.alphaTest,
 																									other.doubleSided,
 																									other.depthWrite,
-																									other.depthTest
+																									other.depthTest,
+																									other.polygonOffset
 																								);
 	}
 };
@@ -291,6 +298,31 @@ struct VulkanRenderer::Impl
 	VkSampler shadowSampler = VK_NULL_HANDLE;
 	int shadowSize = 0;
 
+	// Local-light shadow slots (nearest four casting lights). Scratch
+	// scene-UBO copies 1..24 hold per-pass light view-projections for the
+	// shadow pipeline (slot*6+face); copy 0 is the main-pass frame.
+	struct LocalShadowTexture
+	{
+		VkImage image = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+		VkSampler sampler = VK_NULL_HANDLE;
+		VkFramebuffer framebuffers[6] = {};
+		VkImageView faceViews[6] = {};
+		int size = 0;
+		bool cube = false;
+	};
+	LocalShadowTexture localShadowTextures[4];
+	VkImage fallbackDepthImage = VK_NULL_HANDLE;
+	VkDeviceMemory fallbackDepthMemory = VK_NULL_HANDLE;
+	VkImageView fallbackDepth2DView = VK_NULL_HANDLE;
+	VkImageView fallbackDepthCubeView = VK_NULL_HANDLE;
+	VkSampler fallbackDepthSampler = VK_NULL_HANDLE;
+	std::array<int, 4> localShadowLightIndex = {-1, -1, -1, -1};
+	std::array<bool, 4> localShadowCube = {false, false, false, false};
+	bool localShadowDescriptorsDirty = true;
+	std::uint32_t sceneStride = 0;
+
 	VkRenderPass renderPass = VK_NULL_HANDLE;
 	VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
 
@@ -308,6 +340,7 @@ struct VulkanRenderer::Impl
 	VkDeviceMemory objectMemory = VK_NULL_HANDLE;
 	void* objectMapped = nullptr;
 	std::uint32_t objectSlot = 0;
+	std::uint32_t objectSlotCapacity = kObjectSlots;
 
 	VkSampler whiteSampler = VK_NULL_HANDLE;
 	VkImage whiteImage = VK_NULL_HANDLE;
@@ -473,11 +506,13 @@ struct VulkanRenderer::Impl
 		std::uint32_t layers,
 		VkImage& image,
 		VkDeviceMemory& memory,
-		std::uint32_t mipLevels = 1
+		std::uint32_t mipLevels = 1,
+		VkImageCreateFlags createFlags = 0
 	)
 	{
 		VkImageCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		info.flags = createFlags;
 		info.imageType = VK_IMAGE_TYPE_2D;
 		info.format = format;
 		info.extent = VkExtent3D{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), 1};
@@ -602,11 +637,15 @@ struct VulkanRenderer::Impl
 		barrier.dstAccessMask = newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
 									? VK_ACCESS_TRANSFER_WRITE_BIT
 									: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-		VkPipelineStageFlags sourceStage =
-			oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
-		VkPipelineStageFlags destinationStage = newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-													? VK_PIPELINE_STAGE_TRANSFER_BIT
-													: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		VkPipelineStageFlags sourceStage = oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
+											   ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+											   : (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+													  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+													  : VK_PIPELINE_STAGE_TRANSFER_BIT);
+		VkPipelineStageFlags destinationStage =
+			(newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+				? VK_PIPELINE_STAGE_TRANSFER_BIT
+				: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 		vk().vkCmdPipelineBarrier(uploadCommand, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 	}
 
@@ -930,7 +969,7 @@ struct VulkanRenderer::Impl
 			info.imageColorSpace = swapColorSpace;
 			info.imageExtent = extent;
 			info.imageArrayLayers = 1;
-			info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+			info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 			info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 			info.preTransform = capabilities.currentTransform;
 			info.compositeAlpha = (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
@@ -1110,9 +1149,9 @@ struct VulkanRenderer::Impl
 
 	bool createDescriptors()
 	{
-		VkDescriptorSetLayoutBinding commonBindings[3] = {};
+		VkDescriptorSetLayoutBinding commonBindings[11] = {};
 		commonBindings[0].binding = 0;
-		commonBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		commonBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 		commonBindings[0].descriptorCount = 1;
 		commonBindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 		commonBindings[1].binding = 1;
@@ -1123,9 +1162,16 @@ struct VulkanRenderer::Impl
 		commonBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
 		commonBindings[2].descriptorCount = 1;
 		commonBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		// Local-light shadow depth: perspective slots on 3..6, cube on 7..10.
+		for (std::uint32_t binding = 3; binding < 11; ++binding) {
+			commonBindings[binding].binding = binding;
+			commonBindings[binding].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			commonBindings[binding].descriptorCount = 1;
+			commonBindings[binding].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		}
 		VkDescriptorSetLayoutCreateInfo commonInfo{};
 		commonInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-		commonInfo.bindingCount = 3;
+		commonInfo.bindingCount = 11;
 		commonInfo.pBindings = commonBindings;
 		if (!resultOk(
 				vk().vkCreateDescriptorSetLayout(device, &commonInfo, nullptr, &commonLayout),
@@ -1171,8 +1217,10 @@ struct VulkanRenderer::Impl
 
 		createDescriptorPool();
 		uboAlignment = std::max<std::uint32_t>(256, deviceProperties.limits.minUniformBufferOffsetAlignment);
+		sceneStride =
+			static_cast<std::uint32_t>((sizeof(SceneUniform) + uboAlignment - 1) / uboAlignment) * uboAlignment;
 		if (!createBuffer(
-				sizeof(SceneUniform),
+				static_cast<VkDeviceSize>(sceneStride) * 25,
 				VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
 				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
 				sceneBuffer,
@@ -1180,7 +1228,7 @@ struct VulkanRenderer::Impl
 			)) {
 			return false;
 		}
-		vk().vkMapMemory(device, sceneMemory, 0, sizeof(SceneUniform), 0, &sceneMapped);
+		vk().vkMapMemory(device, sceneMemory, 0, static_cast<VkDeviceSize>(sceneStride) * 25, 0, &sceneMapped);
 
 		if (!createBuffer(
 				uboAlignment * kObjectSlots,
@@ -1210,7 +1258,7 @@ struct VulkanRenderer::Impl
 		writes[0].dstSet = commonDescriptor;
 		writes[0].dstBinding = 0;
 		writes[0].descriptorCount = 1;
-		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
 		writes[0].pBufferInfo = &sceneInfo;
 		writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 		writes[1].dstSet = commonDescriptor;
@@ -1504,10 +1552,17 @@ struct VulkanRenderer::Impl
 		rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
 		rasterization.polygonMode = VK_POLYGON_MODE_FILL;
 		rasterization.lineWidth = 1.0f;
+		// Empirically CCW here: with the corrected view-projection and
+		// this codebase's lookAt convention, authored front faces land
+		// CCW in framebuffer space (CW culled every front face in tests).
 		rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-		rasterization.depthBiasEnable = key.kind == PipelineKind::Shadow ? VK_TRUE : VK_FALSE;
-		rasterization.depthBiasConstantFactor = key.kind == PipelineKind::Shadow ? 1.5f : 0.0f;
-		rasterization.depthBiasSlopeFactor = key.kind == PipelineKind::Shadow ? 2.0f : 0.0f;
+		// Core Vulkan has no polygon offset; depth bias is its equivalent.
+		// Materials with polygonOffset (decals) get a negative bias variant
+		// so coplanar quads win the depth test against their surface.
+		rasterization.depthBiasEnable =
+			(key.kind == PipelineKind::Shadow || key.polygonOffset) ? VK_TRUE : VK_FALSE;
+		rasterization.depthBiasConstantFactor = key.kind == PipelineKind::Shadow ? 1.5f : -2.0f;
+		rasterization.depthBiasSlopeFactor = key.kind == PipelineKind::Shadow ? 2.0f : -2.0f;
 		switch (key.kind) {
 		case PipelineKind::Sky:
 		case PipelineKind::Celestial:
@@ -1682,11 +1737,51 @@ struct VulkanRenderer::Impl
 			);
 		}
 		celestialOffset = 0;
+
+		if (skyBuffer == VK_NULL_HANDLE) {
+			// The sky pipeline draws a unit cube scaled by the camera
+			// far-scale uniform; vertex data was never created before.
+			constexpr float corners[8][3] = {
+				{-1.0f, -1.0f, -1.0f},
+				{1.0f, -1.0f, -1.0f},
+				{1.0f, 1.0f, -1.0f},
+				{-1.0f, 1.0f, -1.0f},
+				{-1.0f, -1.0f, 1.0f},
+				{1.0f, -1.0f, 1.0f},
+				{1.0f, 1.0f, 1.0f},
+				{-1.0f, 1.0f, 1.0f},
+			};
+			constexpr int faces[36] = {0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1,
+									   1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0};
+			if (createBuffer(
+					kSkyVertexCount * sizeof(MeshVertex),
+					VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+					VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+					skyBuffer,
+					skyMemory
+				)) {
+				void* mapped = nullptr;
+				if (resultOk(vk().vkMapMemory(device, skyMemory, 0, kSkyVertexCount * sizeof(MeshVertex), 0, &mapped), "sky map")) {
+					MeshVertex* vertices = static_cast<MeshVertex*>(mapped);
+					for (std::uint32_t i = 0; i < kSkyVertexCount; ++i) {
+						vertices[i] = MeshVertex{};
+						const float* corner = corners[faces[i]];
+						vertices[i].position[0] = corner[0];
+						vertices[i].position[1] = corner[1];
+						vertices[i].position[2] = corner[2];
+					}
+					vk().vkUnmapMemory(device, skyMemory);
+				}
+			}
+		}
 	}
 
 	std::uint32_t writeObject(const Mat4& transform)
 	{
-		const std::uint32_t slot = objectSlot++ % kObjectSlots;
+		if (!objectMapped || objectSlotCapacity == 0) {
+			return 0;
+		}
+		const std::uint32_t slot = objectSlot++ % objectSlotCapacity;
 		std::memcpy(static_cast<std::uint8_t*>(objectMapped) + slot * uboAlignment, transform.m, sizeof(transform.m));
 		return slot * uboAlignment;
 	}
@@ -1700,7 +1795,8 @@ struct VulkanRenderer::Impl
 				valueEntry = 0.0f;
 			}
 			value.m[0] = 1.0f;
-			value.m[5] = 1.0f;
+			// Negate Y: GL conventions are y-up, Vulkan clip space is y-down.
+			value.m[5] = -1.0f;
 			value.m[10] = 0.5f;
 			value.m[15] = 1.0f;
 			value.m[14] = 0.5f;
@@ -1715,7 +1811,13 @@ struct VulkanRenderer::Impl
 		const float shadowRange = std::max(50.0f, std::min(light.shadowDistance, 2000.0f));
 		const Vec3 lightPosition = focus + towardLight * shadowRange;
 		const float halfExtent = shadowRange * 0.85f;
-		lightViewProjection = Mat4::ortho(-halfExtent, halfExtent, -halfExtent, halfExtent, 1.0f, shadowRange * 2.0f) *
+		// The correction maps GL-style depth (-1..1) into Vulkan's 0..1
+		// range. It must apply to the light matrix too: without it the
+		// near half of the light frustum clips away in the shadow pass
+		// and receiver depths compare against the wrong half, which
+		// showed up as long acne streaks from the sun.
+		lightViewProjection = correction *
+							  Mat4::ortho(-halfExtent, halfExtent, -halfExtent, halfExtent, 1.0f, shadowRange * 2.0f) *
 							  Mat4::lookAt(lightPosition, focus, Vec3(0.0f, 1.0f, 0.0f));
 		copyMat4(uniforms.lightViewProjection, lightViewProjection);
 
@@ -1741,6 +1843,10 @@ struct VulkanRenderer::Impl
 		uniforms.params[0] = static_cast<float>(std::clamp(light.shadowPcfQuality, 0, 3));
 		uniforms.params[1] = light.starsVisible ? 1.0f : 0.0f;
 		uniforms.params[2] = 1.0f / static_cast<float>(std::max(1, shadowSize));
+		// World-space normal bias of one shadow texel (floor), raised to
+		// the configured normal bias when better-bias is enabled.
+		const float texelBias = shadowSize > 0 ? (2.0f * halfExtent) / shadowSize : 0.0f;
+		uniforms.params[3] = light.shadowBetterBias ? std::max(light.shadowNormalBias, texelBias) : texelBias;
 		uniforms.celestialParams[0] = light.sunRaysAlpha;
 		uniforms.celestialParams[1] = light.sunAngularSize;
 		uniforms.celestialParams[2] = light.moonBrightness;
@@ -1772,7 +1878,129 @@ struct VulkanRenderer::Impl
 			target.meta[0] =
 				source.type == LocalLightType::Point ? 0.0f : (source.type == LocalLightType::Spot ? 1.0f : 2.0f);
 		}
+
+		// Local-light shadow slots: nearest casting lights win, mirroring
+		// the GL backend. Per-pass view-projections go into scratch copies
+		// 1..24 of the scene UBO (slot*6+face), bound dynamically by the
+		// shadow pipeline; cube faces use plain proj*view (direction-based
+		// sampling needs no Y correction), perspective uses the corrected
+		// matrix like the directional shadow.
+		localShadowLightIndex.fill(-1);
+		localShadowCube.fill(false);
+		Mat4 scratchViewProjections[24];
+		bool scratchFilled[24] = {};
+		{
+			const bool shadowsOn = light.shadowsEnabled && light.shadowTechnique != ShadowTechnique::None;
+			const auto finiteVec = [](const Vec3& v) {
+				return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+			};
+			std::vector<std::size_t> candidates;
+			for (std::size_t i = 0; i < count && shadowsOn; ++i) {
+				const LocalLight& source = light.localLights[i];
+				const bool valid = finiteVec(source.position) && finiteVec(source.direction) &&
+								   finiteVec(source.right) && finiteVec(source.up) &&
+								   std::isfinite(source.brightness) && std::isfinite(source.range) &&
+								   std::isfinite(source.angleDegrees) && source.range > 0.0f &&
+								   source.brightness > 0.0f &&
+								   source.color.r + source.color.g + source.color.b > 0.0f;
+				if (source.castShadows && valid) {
+					candidates.push_back(i);
+				}
+			}
+			std::sort(candidates.begin(), candidates.end(), [&](std::size_t a, std::size_t b) {
+				const Vec3 deltaA = light.localLights[a].position - camera.position;
+				const Vec3 deltaB = light.localLights[b].position - camera.position;
+				return dot(deltaA, deltaA) < dot(deltaB, deltaB);
+			});
+			if (candidates.size() > 4) {
+				candidates.resize(4);
+			}
+			const float pi = 3.14159265f;
+			static const Vec3 cubeForward[6] = {
+				Vec3(1, 0, 0), Vec3(-1, 0, 0), Vec3(0, 1, 0), Vec3(0, -1, 0), Vec3(0, 0, 1), Vec3(0, 0, -1)
+			};
+			static const Vec3 cubeUp[6] = {
+				Vec3(0, -1, 0), Vec3(0, -1, 0), Vec3(0, 0, 1), Vec3(0, 0, -1), Vec3(0, -1, 0), Vec3(0, -1, 0)
+			};
+			for (std::size_t slot = 0; slot < candidates.size(); ++slot) {
+				const std::size_t lightIndex = candidates[slot];
+				const LocalLight& source = light.localLights[lightIndex];
+				const bool cube = source.type == LocalLightType::Point;
+				localShadowLightIndex[slot] = static_cast<int>(lightIndex);
+				localShadowCube[slot] = cube;
+				uniforms.lights[lightIndex].meta[1] = static_cast<float>(slot) + 1.0f;
+				uniforms.lights[lightIndex].meta[2] = cube ? 2.0f : 1.0f;
+				uniforms.localShadowMeta[slot][0] = 1.0f;
+				uniforms.localShadowMeta[slot][1] = cube ? 1.0f : 0.0f;
+				uniforms.localShadowMeta[slot][2] = source.range;
+				if (cube) {
+					const Mat4 projection =
+						Mat4::perspective(pi * 0.5f, 1.0f, 0.05f, std::max(source.range, 0.1f));
+					for (int face = 0; face < 6; ++face) {
+						const Mat4 view =
+							Mat4::lookAt(source.position, source.position + cubeForward[face], cubeUp[face]);
+						scratchViewProjections[slot * 6 + face] = projection * view;
+						scratchFilled[slot * 6 + face] = true;
+					}
+				}
+				else {
+					Vec3 direction = source.direction.normalized();
+					if (direction.length() < 0.001f) {
+						direction = Vec3(0.0f, 0.0f, -1.0f);
+					}
+					Vec3 up = source.up - direction * dot(direction, source.up);
+					if (up.length() < 0.001f) {
+						up = std::abs(direction.y) > 0.9f ? Vec3(1.0f, 0.0f, 0.0f) : Vec3(0.0f, 1.0f, 0.0f);
+						up = up - direction * dot(direction, up);
+					}
+					up = up.normalized();
+					const float halfAngle = std::clamp(source.angleDegrees * 0.5f, 0.5f, 89.0f);
+					float aspect = 1.0f;
+					if (source.type == LocalLightType::Surface && source.halfHeight > 0.001f) {
+						aspect = std::clamp(
+							source.halfWidth / std::max(source.halfHeight, 0.001f), 0.05f, 20.0f
+						);
+					}
+					const Mat4 viewProjection = correction *
+												Mat4::perspective(
+													halfAngle * 2.0f * pi / 180.0f,
+													aspect,
+													0.05f,
+													std::max(source.range, 0.1f)
+												) *
+												Mat4::lookAt(source.position, source.position + direction, up);
+					copyMat4(uniforms.localShadowVP[slot], viewProjection);
+					scratchViewProjections[slot * 6] = viewProjection;
+					scratchFilled[slot * 6] = true;
+				}
+			}
+		}
+		// Create local shadow textures and publish their descriptors BEFORE
+		// recording begins (updating a set already bound in the recorded
+		// directional pass is unreliable on some drivers).
+		{
+			const int perspectiveSize = std::clamp(light.shadowMapSize / 2, 256, 1024);
+			const int cubeSize = std::max(64, perspectiveSize / 2);
+			for (int slot = 0; slot < 4; ++slot) {
+				if (localShadowLightIndex[slot] < 0) {
+					continue;
+				}
+				const bool cube = localShadowCube[slot];
+				ensureLocalShadowTexture(slot, cube, cube ? cubeSize : perspectiveSize);
+			}
+			updateLocalShadowDescriptors();
+		}
 		std::memcpy(sceneMapped, &uniforms, sizeof(uniforms));
+		for (std::size_t i = 0; i < 24; ++i) {
+			if (!scratchFilled[i]) {
+				continue;
+			}
+			SceneUniform scratch = uniforms;
+			copyMat4(scratch.lightViewProjection, scratchViewProjections[i]);
+			std::memcpy(
+				static_cast<std::uint8_t*>(sceneMapped) + sceneStride * (1 + i), &scratch, sizeof(scratch)
+			);
+		}
 	}
 
 	void buildCelestialGeometry()
@@ -1824,6 +2052,38 @@ struct VulkanRenderer::Impl
 			Color4(light.sunTint.r, light.sunTint.g, light.sunTint.b, light.sunRaysAlpha),
 			BlendMode::Additive
 		);
+	}
+
+	void releaseMesh(const std::shared_ptr<VulkanMesh>& mesh)
+	{
+		if (!mesh || device == VK_NULL_HANDLE) {
+			return;
+		}
+		// Buffers may still be referenced by the in-flight frame; releases
+		// are rare (cache flush / teardown), so wait for the device.
+		vk().vkDeviceWaitIdle(device);
+		std::erase(meshes, mesh);
+		destroyBuffer(mesh->vertexBuffer, mesh->vertexMemory);
+		destroyBuffer(mesh->indexBuffer, mesh->indexMemory);
+	}
+
+	void releaseTexture(const std::shared_ptr<VulkanTexture>& texture)
+	{
+		if (!texture || texture == whiteTexture || texture == whiteCubeTexture || device == VK_NULL_HANDLE) {
+			return;
+		}
+		vk().vkDeviceWaitIdle(device);
+		std::erase(textures, texture);
+		if (texture->view != VK_NULL_HANDLE) {
+			vk().vkDestroyImageView(device, texture->view, nullptr);
+			texture->view = VK_NULL_HANDLE;
+		}
+		if (texture->sampler != VK_NULL_HANDLE) {
+			vk().vkDestroySampler(device, texture->sampler, nullptr);
+			texture->sampler = VK_NULL_HANDLE;
+		}
+		destroyImage(texture->image, texture->memory, texture->view);
+		texture->image = VK_NULL_HANDLE;
 	}
 
 	bool acquireImage()
@@ -1983,31 +2243,42 @@ struct VulkanRenderer::Impl
 		const std::uint32_t mipLevels = first.generateMipmaps ? maxMip : 1u;
 		const VkDeviceSize faceBytes = static_cast<VkDeviceSize>(width) * height * 4;
 		std::vector<std::uint8_t> pixels(static_cast<std::size_t>(faceBytes * layers));
-		for (int face = 0; face < faceCount; ++face) {
+		// Vulkan layer order is +X,-X,+Y,-Y,+Z,-Z; the TextureDesc face
+		// order is front(-Z), back(+Z), left(-X), right(+X), up(+Y), down(-Y).
+		static const int layerToApiFace[6] = {3, 2, 4, 5, 1, 0};
+		for (int layer = 0; layer < faceCount; ++layer) {
+			const int face = faceCount == 6 ? layerToApiFace[layer] : layer;
 			const TextureDesc& source = faces[face];
 			const std::uint8_t* input = static_cast<const std::uint8_t*>(source.pixels);
-			std::uint8_t* output = pixels.data() + static_cast<std::size_t>(face * faceBytes);
-			for (std::size_t pixel = 0; pixel < static_cast<std::size_t>(width) * height; ++pixel) {
-				if (!input) {
-					output[pixel * 4 + 0] = 255;
-					output[pixel * 4 + 1] = 255;
-					output[pixel * 4 + 2] = 255;
-					output[pixel * 4 + 3] = 255;
-				}
-				else if (source.format == TextureFormat::RGB8) {
-					output[pixel * 4 + 0] = input[pixel * 3 + 0];
-					output[pixel * 4 + 1] = input[pixel * 3 + 1];
-					output[pixel * 4 + 2] = input[pixel * 3 + 2];
-					output[pixel * 4 + 3] = 255;
-				}
-				else if (source.format == TextureFormat::Alpha8) {
-					output[pixel * 4 + 0] = 255;
-					output[pixel * 4 + 1] = 255;
-					output[pixel * 4 + 2] = 255;
-					output[pixel * 4 + 3] = input[pixel];
-				}
-				else {
-					std::memcpy(output + pixel * 4, input + pixel * 4, 4);
+			std::uint8_t* output = pixels.data() + static_cast<std::size_t>(layer * faceBytes);
+			const int copyWidth = std::min(width, std::max(0, source.width));
+			const int copyHeight = std::min(height, std::max(0, source.height));
+			const int sourceChannels = source.channels != 0 ? source.channels
+				: (source.format == TextureFormat::RGBA8 ? 4 : (source.format == TextureFormat::Alpha8 ? 1 : 3));
+			for (int row = 0; row < copyHeight; ++row) {
+				for (int col = 0; col < copyWidth; ++col) {
+					const std::size_t pixel = static_cast<std::size_t>(row) * static_cast<std::size_t>(source.width) + col;
+					std::uint8_t* dst = output + (static_cast<std::size_t>(row) * width + col) * 4;
+					if (!input) {
+						dst[0] = dst[1] = dst[2] = dst[3] = 255;
+					}
+					else if (sourceChannels == 1 && source.format != TextureFormat::Alpha8) {
+						dst[0] = dst[1] = dst[2] = input[pixel];
+						dst[3] = 255;
+					}
+					else if (source.format == TextureFormat::RGB8) {
+						dst[0] = input[pixel * 3 + 0];
+						dst[1] = input[pixel * 3 + 1];
+						dst[2] = input[pixel * 3 + 2];
+						dst[3] = 255;
+					}
+					else if (source.format == TextureFormat::Alpha8) {
+						dst[0] = dst[1] = dst[2] = 255;
+						dst[3] = input[pixel];
+					}
+					else {
+						std::memcpy(dst, input + pixel * 4, 4);
+					}
 				}
 			}
 		}
@@ -2022,7 +2293,8 @@ struct VulkanRenderer::Impl
 				layers,
 				image,
 				memory,
-				mipLevels
+				mipLevels,
+				faceCount == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : VkImageCreateFlags(0)
 			)) {
 			return nullptr;
 		}
@@ -2254,8 +2526,52 @@ struct VulkanRenderer::Impl
 		return mesh;
 	}
 
+	void growObjectBufferIfNeeded()
+	{
+		// Object transforms are written once per mesh/caster/sprite per
+		// frame; the ring must hold a whole frame or early draws are
+		// overwritten before execution. Runs after the previous frame's
+		// fence wait (see recordFrame), so recreating is safe.
+		const std::size_t needed = pendingMeshes.size() * 2 + pendingSprites.size() + 64;
+		if (needed <= objectSlotCapacity) {
+			return;
+		}
+		std::uint32_t newCapacity = objectSlotCapacity;
+		while (newCapacity < needed) {
+			newCapacity *= 2;
+		}
+		if (objectMapped) {
+			vk().vkUnmapMemory(device, objectMemory);
+			objectMapped = nullptr;
+		}
+		destroyBuffer(objectBuffer, objectMemory);
+		if (!createBuffer(
+				static_cast<VkDeviceSize>(uboAlignment) * newCapacity,
+				VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				objectBuffer,
+				objectMemory
+			)) {
+			return;
+		}
+		vk().vkMapMemory(device, objectMemory, 0, static_cast<VkDeviceSize>(uboAlignment) * newCapacity, 0, &objectMapped);
+		VkDescriptorBufferInfo objectInfo{};
+		objectInfo.buffer = objectBuffer;
+		objectInfo.range = sizeof(Mat4);
+		VkWriteDescriptorSet write{};
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet = commonDescriptor;
+		write.dstBinding = 1;
+		write.descriptorCount = 1;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+		write.pBufferInfo = &objectInfo;
+		vk().vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+		objectSlotCapacity = newCapacity;
+	}
+
 	bool prepareScratchData()
 	{
+		growObjectBufferIfNeeded();
 		std::size_t vertexBytes = 0;
 		std::size_t indexBytes = 0;
 		std::size_t spriteCount = 0;
@@ -2365,10 +2681,11 @@ struct VulkanRenderer::Impl
 		return true;
 	}
 
-	void bindCommon(VkCommandBuffer command, std::uint32_t dynamicOffset)
+	void bindCommon(VkCommandBuffer command, std::uint32_t sceneOffset, std::uint32_t dynamicOffset)
 	{
+		const std::uint32_t offsets[2] = {sceneOffset, dynamicOffset};
 		vk().vkCmdBindDescriptorSets(
-			command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &commonDescriptor, 1, &dynamicOffset
+			command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &commonDescriptor, 2, offsets
 		);
 	}
 
@@ -2416,6 +2733,265 @@ struct VulkanRenderer::Impl
 		vk().vkCmdBindIndexBuffer(command, indices, indexOffset, indexType);
 	}
 
+	void destroyLocalShadowTexture(LocalShadowTexture& texture)
+	{
+		for (VkFramebuffer framebuffer : texture.framebuffers) {
+			if (framebuffer != VK_NULL_HANDLE) {
+				vk().vkDestroyFramebuffer(device, framebuffer, nullptr);
+			}
+		}
+		for (VkImageView faceView : texture.faceViews) {
+			if (faceView != VK_NULL_HANDLE) {
+				vk().vkDestroyImageView(device, faceView, nullptr);
+			}
+		}
+		if (texture.sampler != VK_NULL_HANDLE) {
+			vk().vkDestroySampler(device, texture.sampler, nullptr);
+		}
+		destroyImage(texture.image, texture.memory, texture.view);
+		texture = LocalShadowTexture{};
+	}
+
+	bool ensureFallbackDepth()
+	{
+		if (fallbackDepthImage != VK_NULL_HANDLE) {
+			return true;
+		}
+		if (!createImage(
+				1,
+				1,
+				kDepthFormat,
+				VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+				6,
+				fallbackDepthImage,
+				fallbackDepthMemory,
+				1,
+				VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
+			)) {
+			return false;
+		}
+		fallbackDepth2DView =
+			createView(fallbackDepthImage, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 1);
+		fallbackDepthCubeView =
+			createView(fallbackDepthImage, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_VIEW_TYPE_CUBE, 0, 6, 1);
+		fallbackDepthSampler = createSampler(true, false);
+		if (fallbackDepth2DView == VK_NULL_HANDLE || fallbackDepthCubeView == VK_NULL_HANDLE ||
+			fallbackDepthSampler == VK_NULL_HANDLE) {
+			return false;
+		}
+		localShadowDescriptorsDirty = true;
+		return true;
+	}
+
+	void updateLocalShadowDescriptors()
+	{
+		if (!localShadowDescriptorsDirty || !ensureFallbackDepth()) {
+			return;
+		}
+		VkDescriptorImageInfo infos[8] = {};
+		VkWriteDescriptorSet writes[8] = {};
+		for (int slot = 0; slot < 4; ++slot) {
+			const LocalShadowTexture& texture = localShadowTextures[slot];
+			const bool perspReady = texture.image != VK_NULL_HANDLE && !texture.cube;
+			const bool cubeReady = texture.image != VK_NULL_HANDLE && texture.cube;
+			infos[slot].sampler = perspReady ? texture.sampler : fallbackDepthSampler;
+			infos[slot].imageView = perspReady ? texture.view : fallbackDepth2DView;
+			infos[slot].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			infos[4 + slot].sampler = cubeReady ? texture.sampler : fallbackDepthSampler;
+			infos[4 + slot].imageView = cubeReady ? texture.view : fallbackDepthCubeView;
+			infos[4 + slot].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		}
+		for (std::uint32_t i = 0; i < 8; ++i) {
+			writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			writes[i].dstSet = commonDescriptor;
+			writes[i].dstBinding = 3 + i;
+			writes[i].descriptorCount = 1;
+			writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			writes[i].pImageInfo = &infos[i];
+		}
+		vk().vkUpdateDescriptorSets(device, 8, writes, 0, nullptr);
+		localShadowDescriptorsDirty = false;
+	}
+
+	bool ensureLocalShadowTexture(int slot, bool cube, int size)
+	{
+		LocalShadowTexture& texture = localShadowTextures[slot];
+		if (texture.image != VK_NULL_HANDLE && texture.cube == cube && texture.size == size) {
+			return true;
+		}
+		// Only called from recordLocalShadowPass, after the previous
+		// frame's fence wait, so destroying the old maps is safe.
+		destroyLocalShadowTexture(texture);
+		const std::uint32_t layers = cube ? 6 : 1;
+		if (!createImage(
+				static_cast<std::uint32_t>(size),
+				static_cast<std::uint32_t>(size),
+				kDepthFormat,
+				VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+				layers,
+				texture.image,
+				texture.memory,
+				1,
+				cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : VkImageCreateFlags(0)
+			)) {
+			return false;
+		}
+		texture.view = createView(
+			texture.image,
+			kDepthFormat,
+			VK_IMAGE_ASPECT_DEPTH_BIT,
+			cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D,
+			0,
+			layers,
+			1
+		);
+		texture.sampler = createSampler(true, false);
+		texture.size = size;
+		texture.cube = cube;
+		if (texture.view == VK_NULL_HANDLE || texture.sampler == VK_NULL_HANDLE) {
+			destroyLocalShadowTexture(texture);
+			return false;
+		}
+		const int faces = cube ? 6 : 1;
+		for (int face = 0; face < faces; ++face) {
+			VkImageView attachment = texture.view;
+			if (cube) {
+				texture.faceViews[face] = createView(
+					texture.image, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_VIEW_TYPE_2D,
+					static_cast<std::uint32_t>(face), 1, 1
+				);
+				attachment = texture.faceViews[face];
+			}
+			VkFramebufferCreateInfo info{};
+			info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+			info.renderPass = shadowRenderPass;
+			info.attachmentCount = 1;
+			info.pAttachments = &attachment;
+			info.width = static_cast<std::uint32_t>(size);
+			info.height = static_cast<std::uint32_t>(size);
+			info.layers = 1;
+			if (attachment == VK_NULL_HANDLE ||
+				!resultOk(vk().vkCreateFramebuffer(device, &info, nullptr, &texture.framebuffers[face]), "local shadow framebuffer")) {
+				destroyLocalShadowTexture(texture);
+				return false;
+			}
+		}
+		localShadowDescriptorsDirty = true;
+		updateLocalShadowDescriptors();
+		return true;
+	}
+
+	void recordLocalShadowPass()
+	{
+		updateLocalShadowDescriptors();
+		bool anyAssigned = false;
+		for (int slot : localShadowLightIndex) {
+			anyAssigned = anyAssigned || slot >= 0;
+		}
+		if (!anyAssigned) {
+			return;
+		}
+		PipelineKey key;
+		key.kind = PipelineKind::Shadow;
+		key.depthWrite = true;
+		VkPipeline pipeline = getPipeline(key);
+		if (pipeline == VK_NULL_HANDLE) {
+			return;
+		}
+		struct Caster
+		{
+			const PendingMesh* pending;
+			VulkanMesh* mesh;
+			AABox bounds;
+		};
+		std::vector<Caster> casters;
+		for (const PendingMesh& pending : pendingMeshes) {
+			if (pending.transient || pending.lines || !pending.mesh || pending.material.unlit ||
+				!pending.material.castShadows || pending.material.blend == BlendMode::Additive) {
+				continue;
+			}
+			auto mesh = std::dynamic_pointer_cast<VulkanMesh>(pending.mesh);
+			if (!mesh || mesh->vertexBuffer == VK_NULL_HANDLE) {
+				continue;
+			}
+			const AABox& source = mesh->bounds();
+			AABox bounds(
+				Vec3(pending.transform.m[12], pending.transform.m[13], pending.transform.m[14]),
+				Vec3(pending.transform.m[12], pending.transform.m[13], pending.transform.m[14])
+			);
+			for (int corner = 0; corner < 8; ++corner) {
+				const Vec3 local(
+					(corner & 1) ? source.maximum.x : source.minimum.x,
+					(corner & 2) ? source.maximum.y : source.minimum.y,
+					(corner & 4) ? source.maximum.z : source.minimum.z
+				);
+				const Vec3 world(
+					pending.transform.m[0] * local.x + pending.transform.m[4] * local.y +
+						pending.transform.m[8] * local.z + pending.transform.m[12],
+					pending.transform.m[1] * local.x + pending.transform.m[5] * local.y +
+						pending.transform.m[9] * local.z + pending.transform.m[13],
+					pending.transform.m[2] * local.x + pending.transform.m[6] * local.y +
+						pending.transform.m[10] * local.z + pending.transform.m[14]
+				);
+				bounds.minimum.x = std::min(bounds.minimum.x, world.x);
+				bounds.minimum.y = std::min(bounds.minimum.y, world.y);
+				bounds.minimum.z = std::min(bounds.minimum.z, world.z);
+				bounds.maximum.x = std::max(bounds.maximum.x, world.x);
+				bounds.maximum.y = std::max(bounds.maximum.y, world.y);
+				bounds.maximum.z = std::max(bounds.maximum.z, world.z);
+			}
+			casters.push_back({&pending, mesh.get(), bounds});
+		}
+		if (casters.empty()) {
+			return;
+		}
+
+		const int perspectiveSize = std::clamp(light.shadowMapSize / 2, 256, 1024);
+		const int cubeSize = std::max(64, perspectiveSize / 2);
+		VkClearValue clear{};
+		clear.depthStencil.depth = 1.0f;
+		for (int slot = 0; slot < 4; ++slot) {
+			const int lightIndex = localShadowLightIndex[slot];
+			if (lightIndex < 0) {
+				continue;
+			}
+			const LocalLight& local = light.localLights[static_cast<std::size_t>(lightIndex)];
+			const bool cube = localShadowCube[slot];
+			const int size = cube ? cubeSize : perspectiveSize;
+			if (!ensureLocalShadowTexture(slot, cube, size)) {
+				continue;
+			}
+			LocalShadowTexture& texture = localShadowTextures[slot];
+			const int faces = cube ? 6 : 1;
+			for (int face = 0; face < faces; ++face) {
+				VkRenderPassBeginInfo begin{};
+				begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+				begin.renderPass = shadowRenderPass;
+				begin.framebuffer = texture.framebuffers[face];
+				begin.renderArea = {{0, 0}, {static_cast<std::uint32_t>(size), static_cast<std::uint32_t>(size)}};
+				begin.clearValueCount = 1;
+				begin.pClearValues = &clear;
+				vk().vkCmdBeginRenderPass(frameCommand, &begin, VK_SUBPASS_CONTENTS_INLINE);
+				vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+				setViewport(frameCommand, size, size);
+				const std::uint32_t sceneOffset = sceneStride * (1 + slot * 6 + face);
+				for (const Caster& caster : casters) {
+					const Vec3 delta = caster.bounds.center() - local.position;
+					const float reach = local.range + caster.bounds.radius();
+					if (dot(delta, delta) > reach * reach) {
+						continue;
+					}
+					bindCommon(frameCommand, sceneOffset, writeObject(caster.pending->transform));
+					bindGeometry(frameCommand, caster.mesh->vertexBuffer, caster.mesh->indexBuffer, 0, 0, VK_INDEX_TYPE_UINT32);
+					vk().vkCmdDrawIndexed(frameCommand, caster.mesh->indexCount, 1, 0, 0, 0);
+					++stats.drawCalls;
+					stats.triangles += caster.mesh->indexCount / 3;
+				}
+				vk().vkCmdEndRenderPass(frameCommand);
+			}
+		}
+	}
+
 	void recordShadowPass()
 	{
 		VkClearValue clear{};
@@ -2439,14 +3015,14 @@ struct VulkanRenderer::Impl
 		vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 		setViewport(frameCommand, shadowSize, shadowSize);
 		for (const PendingMesh& pending : pendingMeshes) {
-			if (!pending.material.castShadows || pending.transient) {
+			if (!pending.material.castShadows || pending.transient || pending.material.unlit) {
 				continue;
 			}
 			auto mesh = std::dynamic_pointer_cast<VulkanMesh>(pending.mesh);
 			if (!mesh || mesh->vertexBuffer == VK_NULL_HANDLE) {
 				continue;
 			}
-			bindCommon(frameCommand, writeObject(pending.transform));
+			bindCommon(frameCommand, 0, writeObject(pending.transform));
 			bindGeometry(frameCommand, mesh->vertexBuffer, mesh->indexBuffer, 0, 0, VK_INDEX_TYPE_UINT32);
 			vk().vkCmdDrawIndexed(frameCommand, mesh->indexCount, 1, 0, 0, 0);
 			++stats.drawCalls;
@@ -2494,6 +3070,7 @@ struct VulkanRenderer::Impl
 		key.textured = texture && !texture->hasCubeFaces;
 		key.alphaTest = pending.material.alphaTest;
 		key.doubleSided = pending.material.doubleSided;
+		key.polygonOffset = pending.material.polygonOffset != 0.0f;
 		key.depthWrite = pending.material.depthWrite && pending.material.blend == BlendMode::None;
 		key.depthTest = pending.material.depthTest;
 		VkPipeline pipeline = getPipeline(key);
@@ -2501,7 +3078,7 @@ struct VulkanRenderer::Impl
 			return;
 		}
 		vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-		bindCommon(frameCommand, writeObject(pending.transform));
+		bindCommon(frameCommand, 0, writeObject(pending.transform));
 		VkDescriptorSet descriptor = texture && !texture->hasCubeFaces && whiteTexture
 										 ? texture->descriptor
 										 : (whiteTexture ? whiteTexture->descriptor : VK_NULL_HANDLE);
@@ -2528,7 +3105,7 @@ struct VulkanRenderer::Impl
 				VK_INDEX_TYPE_UINT32
 			);
 			vk().vkCmdDrawIndexed(frameCommand, static_cast<std::uint32_t>(pending.cpuIndices.size()), 1, 0, 0, 0);
-			stats.triangles += pending.cpuIndices.size() / 3;
+			stats.triangles += pending.lines ? 0 : pending.cpuIndices.size() / 3;
 		}
 		else {
 			bindGeometry(frameCommand, typed->vertexBuffer, typed->indexBuffer, 0, 0, VK_INDEX_TYPE_UINT32);
@@ -2566,7 +3143,7 @@ struct VulkanRenderer::Impl
 			VkPipeline pipeline = getPipeline(key);
 			if (pipeline != VK_NULL_HANDLE) {
 				vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-				bindCommon(frameCommand, writeObject(Mat4::identity()));
+				bindCommon(frameCommand, 0, writeObject(Mat4::identity()));
 				VkDescriptorSet set = sky->descriptor;
 				vk().vkCmdBindDescriptorSets(
 					frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &set, 0, nullptr
@@ -2592,7 +3169,7 @@ struct VulkanRenderer::Impl
 					continue;
 				}
 				vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-				bindCommon(frameCommand, writeObject(Mat4::identity()));
+				bindCommon(frameCommand, 0, writeObject(Mat4::identity()));
 				vk().vkCmdBindDescriptorSets(
 					frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &range.descriptor, 0, nullptr
 				);
@@ -2630,24 +3207,26 @@ struct VulkanRenderer::Impl
 			key.kind = PipelineKind::Sprite;
 			key.depthTest = false;
 			BlendMode previous = BlendMode::None;
+			bool pipelineBound = false;
 			for (std::size_t i = 0; i < pendingSprites.size(); ++i) {
 				const PendingSprite& sprite = pendingSprites[i];
 				auto texture = std::dynamic_pointer_cast<VulkanTexture>(sprite.texture);
 				if (!texture || texture->hasCubeFaces) {
 					continue;
 				}
-				if (i == 0 || sprite.blend != previous) {
+				if (!pipelineBound || sprite.blend != previous) {
 					key.blend = sprite.blend;
 					VkPipeline pipeline = getPipeline(key);
 					if (pipeline == VK_NULL_HANDLE) {
 						continue;
 					}
 					vk().vkCmdBindPipeline(frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+					pipelineBound = true;
 					previous = sprite.blend;
 				}
 				const Mat4 projection =
-					Mat4::ortho(0.0f, static_cast<float>(uiWidth), static_cast<float>(uiHeight), 0.0f, -1.0f, 1.0f);
-				bindCommon(frameCommand, writeObject(projection));
+					Mat4::ortho(0.0f, static_cast<float>(uiWidth), 0.0f, static_cast<float>(uiHeight), -1.0f, 1.0f);
+				bindCommon(frameCommand, 0, writeObject(projection));
 				VkDescriptorSet set = texture->descriptor;
 				vk().vkCmdBindDescriptorSets(
 					frameCommand, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &set, 0, nullptr
@@ -2685,13 +3264,16 @@ struct VulkanRenderer::Impl
 		if (!initialized || !inFrame || recorded) {
 			return true;
 		}
-		if (!offscreen && !acquireImage()) {
-			return false;
-		}
+		// Wait for the previous frame before acquiring: acquireImage may
+		// destroy and recreate the swapchain targets the previous frame
+		// is still rendering into.
 		if (!resultOk(vk().vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence")) {
 			return false;
 		}
 		vk().vkResetFences(device, 1, &frameFence);
+		if (!offscreen && !acquireImage()) {
+			return false;
+		}
 
 		const bool shadowsActive =
 			light.shadowsEnabled && light.shadowTechnique != ShadowTechnique::None && !pendingMeshes.empty();
@@ -2715,6 +3297,11 @@ struct VulkanRenderer::Impl
 		}
 		if (shadowsActive) {
 			recordShadowPass();
+			recordLocalShadowPass();
+		}
+		if (!offscreen && currentImage >= swapchainFramebuffers.size()) {
+			vk().vkEndCommandBuffer(frameCommand);
+			return false;
 		}
 		VkFramebuffer framebuffer = offscreen ? targetFramebuffer : swapchainFramebuffers[currentImage];
 		if (framebuffer == VK_NULL_HANDLE) {
@@ -2729,6 +3316,9 @@ struct VulkanRenderer::Impl
 			return false;
 		}
 		recorded = true;
+		// Meshes submitted before beginFrame (adornments) must survive into
+		// this recording; clear only after it is safely submitted.
+		pendingMeshes.clear();
 		return true;
 	}
 
@@ -2742,6 +3332,9 @@ struct VulkanRenderer::Impl
 			return false;
 		}
 		if (!recordFrame()) {
+			return false;
+		}
+		if (!offscreen && currentImage >= swapchainImages.size()) {
 			return false;
 		}
 		const VkImage source = offscreen ? colorImage : swapchainImages[currentImage];
@@ -2774,7 +3367,7 @@ struct VulkanRenderer::Impl
 		barriers[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		barriers[0].subresourceRange.levelCount = 1;
 		barriers[0].subresourceRange.layerCount = 1;
-		barriers[0].srcAccessMask = offscreen ? VK_ACCESS_MEMORY_READ_BIT : 0;
+		barriers[0].srcAccessMask = offscreen ? VK_ACCESS_MEMORY_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 		barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 		barriers[1] = barriers[0];
 		barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -2809,7 +3402,8 @@ struct VulkanRenderer::Impl
 		region.imageSubresource.mipLevel = 0;
 		region.imageSubresource.baseArrayLayer = 0;
 		region.imageSubresource.layerCount = 1;
-		region.imageOffset = VkOffset3D{x, y, 0};
+		// Callers use the GL bottom-up convention; image rows are top-down.
+		region.imageOffset = VkOffset3D{x, renderHeight - y - readHeight, 0};
 		region.imageExtent =
 			VkExtent3D{static_cast<std::uint32_t>(readWidth), static_cast<std::uint32_t>(readHeight), 1};
 		vk().vkCmdCopyImageToBuffer(readbackCommand, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, staging, 1, &region);
@@ -2936,6 +3530,20 @@ struct VulkanRenderer::Impl
 			}
 			destroyImage(shadowImage, shadowMemory, shadowView);
 			shadowSize = 0;
+			for (LocalShadowTexture& texture : localShadowTextures) {
+				destroyLocalShadowTexture(texture);
+			}
+			if (fallbackDepthSampler != VK_NULL_HANDLE) {
+				vulkan.vkDestroySampler(device, fallbackDepthSampler, nullptr);
+				fallbackDepthSampler = VK_NULL_HANDLE;
+			}
+			destroyImage(fallbackDepthImage, fallbackDepthMemory, fallbackDepth2DView);
+			if (fallbackDepthCubeView != VK_NULL_HANDLE) {
+				vulkan.vkDestroyImageView(device, fallbackDepthCubeView, nullptr);
+				fallbackDepthCubeView = VK_NULL_HANDLE;
+			}
+			fallbackDepth2DView = VK_NULL_HANDLE;
+			localShadowDescriptorsDirty = true;
 			destroyTargets();
 			if (renderPass != VK_NULL_HANDLE) {
 				vulkan.vkDestroyRenderPass(device, renderPass, nullptr);
@@ -3094,7 +3702,6 @@ void VulkanRenderer::beginFrame(const Camera& camera, const Light& light)
 	m_impl->light = light;
 	m_impl->inFrame = true;
 	m_impl->recorded = false;
-	m_impl->pendingMeshes.clear();
 	m_impl->stats = Statistics();
 }
 
@@ -3171,12 +3778,16 @@ TextureRef VulkanRenderer::loadTexture(const std::string& filename, bool repeat,
 		desc.width = image.width;
 		desc.height = image.height;
 		desc.format = image.channels == 4 ? TextureFormat::RGBA8 : TextureFormat::RGB8;
+		desc.channels = image.channels;
 		desc.pixels = image.byte();
 		desc.generateMipmaps = mipmaps;
 		desc.repeat = repeat;
 		return m_impl->createTextureInternal(&desc, 1);
 	}
 	catch (const std::exception&) {
+		return nullptr;
+	}
+	catch (...) {
 		return nullptr;
 	}
 }
@@ -3246,14 +3857,35 @@ void VulkanRenderer::drawLines(
 
 void VulkanRenderer::setSkyBox(const TextureRef& cubeMap)
 {
+	TextureRef previous = m_impl->skyBox;
 	m_impl->skyBox = cubeMap;
+	if (previous && previous != cubeMap) {
+		releaseTexture(previous);
+	}
+}
+
+void VulkanRenderer::releaseMesh(const MeshRef& mesh)
+{
+	m_impl->releaseMesh(std::dynamic_pointer_cast<VulkanMesh>(mesh));
+}
+
+void VulkanRenderer::releaseTexture(const TextureRef& texture)
+{
+	m_impl->releaseTexture(std::dynamic_pointer_cast<VulkanTexture>(texture));
 }
 
 void VulkanRenderer::setCelestialTextures(const TextureRef& sun, const TextureRef& moon, const TextureRef& sunRays)
 {
-	m_impl->sunTexture = sun;
-	m_impl->moonTexture = moon;
-	m_impl->sunRaysTexture = sunRays;
+	const auto replace = [this](TextureRef& slot, const TextureRef& next) {
+		TextureRef previous = slot;
+		slot = next;
+		if (previous && previous != next) {
+			releaseTexture(previous);
+		}
+	};
+	replace(m_impl->sunTexture, sun);
+	replace(m_impl->moonTexture, moon);
+	replace(m_impl->sunRaysTexture, sunRays);
 }
 
 bool VulkanRenderer::isOffscreen() const

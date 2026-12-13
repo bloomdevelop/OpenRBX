@@ -22,6 +22,8 @@ layout(set = 0, binding = 0) uniform Scene
     vec4 params;
     vec4 celestialParams;
     LocalLight localLights[8];
+    mat4 localShadowVP[4];
+    vec4 localShadowMeta[4];
 } scene;
 
 layout(set = 0, binding = 1) uniform Object
