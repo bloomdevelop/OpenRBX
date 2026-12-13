@@ -42,6 +42,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          cache-key: ${{ matrix.name }}
+
       - name: Setup vcvars
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -113,6 +118,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
 
       - name: Install dependencies
         run: |
