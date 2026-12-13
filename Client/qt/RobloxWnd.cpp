@@ -122,8 +122,7 @@ void CRobloxWnd::resizeRbxGfx(int cx, int cy)
 	if (RBX::AdornGL* adorn = dynamic_cast<RBX::AdornGL*>(m_adorn.get())) {
 		const double dpr = devicePixelRatioF();
 		adorn->resize(
-			std::max(1, static_cast<int>(std::lround(cx / dpr))),
-			std::max(1, static_cast<int>(std::lround(cy / dpr)))
+			std::max(1, static_cast<int>(std::lround(cx / dpr))), std::max(1, static_cast<int>(std::lround(cy / dpr)))
 		);
 	}
 }

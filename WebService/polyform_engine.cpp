@@ -6,38 +6,36 @@
 // string/array returned to Zig is malloc'd here and released by Zig through
 // pfws_free_string / pfws_free_values / pfws_free_logs.
 
-#include "polyform_webservice.h"
-
 #include "ThumbnailGenerator.h"
 #include "Version.h"
 #include "ViewBase.h"
 #include "network/API.h"
 #include "network/Players.h"
+#include "polyform_webservice.h"
 #include "reflection/type.h"
 #include "script/ScriptContext.h"
 #include "util/ContentProvider.h"
 #include "util/Name.h"
 #include "util/Profiling.h"
+#include "util/RunStateOwner.h"
 #include "util/Sound.h"
 #include "util/Utilities.h"
 #include "util/standardout.h"
-#include "util/RunStateOwner.h"
 #include "v8datamodel/DataModel.h"
 #include "v8datamodel/PartInstance.h"
 #include "v8datamodel/Workspace.h"
 #include "v8datamodel/factoryregistration.h"
 #include "v8xml/SerializerV2.h"
 
-#include <nlohmann/json.hpp>
-
 #include <cstdio>
-#include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <queue>
 #include <sstream>
 #include <string>
@@ -50,7 +48,8 @@ namespace {
 constexpr int maxTableDepth = 10;
 constexpr size_t maxLogMessages = 1000;
 
-char* dup(const std::string& text) {
+char* dup(const std::string& text)
+{
 	char* copy = static_cast<char*>(std::malloc(text.size() + 1));
 	if (!copy) {
 		return nullptr;
@@ -60,35 +59,41 @@ char* dup(const std::string& text) {
 }
 
 template <typename T>
-char* dupNumber(T value, const char* format) {
+char* dupNumber(T value, const char* format)
+{
 	char buffer[64];
 	std::snprintf(buffer, sizeof(buffer), format, value);
 	return dup(buffer);
 }
 
-void setError(const char** out_error, const std::string& message) {
+void setError(const char** out_error, const std::string& message)
+{
 	*out_error = dup(message);
 }
 
 /// Mirrors the stdout buffer of the old C++ WebService: print messages are
 /// echoed to stdout/stderr and the newest 1000 are kept for GetStandardOutMessages.
-class Engine : public RBX::Listener<RBX::StandardOut, RBX::StandardOutMessage> {
+class Engine : public RBX::Listener<RBX::StandardOut, RBX::StandardOutMessage>
+{
 public:
 	std::mutex messagesMutex;
 	std::queue<RBX::StandardOutMessage> messages;
 
-	Engine() : standardOut(RBX::StandardOut::singleton()) {
+	Engine() : standardOut(RBX::StandardOut::singleton())
+	{
 		std::scoped_lock lock(RBX::StandardOut::singleton()->sync);
 		RBX::startListening(standardOut, this);
 	}
 
-	~Engine() override {
+	~Engine() override
+	{
 		std::scoped_lock lock(RBX::StandardOut::singleton()->sync);
 		RBX::stopListening(standardOut, this);
 	}
 
 protected:
-	void onEvent(const RBX::StandardOut* source, RBX::StandardOutMessage event) override {
+	void onEvent(const RBX::StandardOut* source, RBX::StandardOutMessage event) override
+	{
 		std::scoped_lock lock(messagesMutex);
 		std::FILE* stream = event.type >= RBX::MESSAGE_WARNING ? stderr : stdout;
 		std::fprintf(stream, "%s\n", event.message.c_str());
@@ -103,7 +108,8 @@ private:
 	std::shared_ptr<RBX::StandardOut> standardOut;
 };
 
-struct Environment {
+struct Environment
+{
 	std::shared_ptr<RBX::DataModel> dataModel;
 	/// One DataModel may be shared by concurrent HTTP requests; Lua state is
 	/// not safe to re-enter from several threads at once.
@@ -115,7 +121,8 @@ struct Environment {
 
 std::once_flag initFlag;
 
-void initRoblox(const char* contentFolder) {
+void initRoblox(const char* contentFolder)
+{
 	std::call_once(initFlag, [contentFolder] {
 		RBX::Profiling::init(true);
 		RBX::StandardOut::singleton()->print(RBX::MESSAGE_INFO, "Initializing Roblox Web Service");
@@ -135,7 +142,8 @@ void initRoblox(const char* contentFolder) {
 	});
 }
 
-void convertJson(const nlohmann::json& source, RBX::Reflection::Value& dest, int depth) {
+void convertJson(const nlohmann::json& source, RBX::Reflection::Value& dest, int depth)
+{
 	switch (source.type()) {
 	case nlohmann::json::value_t::number_integer:
 	case nlohmann::json::value_t::number_unsigned:
@@ -164,27 +172,34 @@ void convertJson(const nlohmann::json& source, RBX::Reflection::Value& dest, int
 	}
 }
 
-pfws_value valueToC(const RBX::Reflection::Value& source, int depth) {
+pfws_value valueToC(const RBX::Reflection::Value& source, int depth)
+{
 	pfws_value value{};
 	if (source.isType<int>()) {
 		value.type = PFWS_VALUE_NUMBER;
 		value.text = dupNumber<int>(source.cast<int>(), "%d");
-	} else if (source.isType<float>()) {
+	}
+	else if (source.isType<float>()) {
 		value.type = PFWS_VALUE_NUMBER;
 		value.text = dupNumber<double>(source.cast<float>(), "%.17g");
-	} else if (source.isType<double>()) {
+	}
+	else if (source.isType<double>()) {
 		value.type = PFWS_VALUE_NUMBER;
 		value.text = dupNumber<double>(source.cast<double>(), "%.17g");
-	} else if (source.isType<bool>()) {
+	}
+	else if (source.isType<bool>()) {
 		value.type = PFWS_VALUE_BOOLEAN;
 		value.text = dup(source.cast<bool>() ? "true" : "false");
-	} else if (source.isType<std::string>()) {
+	}
+	else if (source.isType<std::string>()) {
 		value.type = PFWS_VALUE_STRING;
 		value.text = dup(source.cast<std::string>());
-	} else if (source.isType<RBX::ContentId>()) {
+	}
+	else if (source.isType<RBX::ContentId>()) {
 		value.type = PFWS_VALUE_STRING;
 		value.text = dup(source.get<std::string>());
-	} else if (depth < maxTableDepth && source.isType<std::vector<RBX::Reflection::Value>>()) {
+	}
+	else if (depth < maxTableDepth && source.isType<std::vector<RBX::Reflection::Value>>()) {
 		const auto& table = source.cast<const std::vector<RBX::Reflection::Value>&>();
 		value.type = PFWS_VALUE_TABLE;
 		value.count = table.size();
@@ -197,13 +212,15 @@ pfws_value valueToC(const RBX::Reflection::Value& source, int depth) {
 				value.items = items;
 			}
 		}
-	} else {
+	}
+	else {
 		value.type = PFWS_VALUE_NIL;
 	}
 	return value;
 }
 
-void freeValue(pfws_value& value) {
+void freeValue(pfws_value& value)
+{
 	std::free(const_cast<char*>(value.text));
 	if (value.items) {
 		for (size_t i = 0; i < value.count; ++i) {
@@ -214,17 +231,20 @@ void freeValue(pfws_value& value) {
 	value = pfws_value{};
 }
 
-bool validPointers(const pfws_eval_request* req, pfws_value** values, size_t* count, const char** error) {
+bool validPointers(const pfws_eval_request* req, pfws_value** values, size_t* count, const char** error)
+{
 	return req && values && count && error;
 }
 
 } // namespace
 
-extern "C" uint32_t pfws_abi_version(void) {
+extern "C" uint32_t pfws_abi_version(void)
+{
 	return PFWS_ABI_VERSION;
 }
 
-extern "C" pfws_status pfws_engine_create(const pfws_options* opts, pfws_engine** out, const char** out_error) {
+extern "C" pfws_status pfws_engine_create(const pfws_options* opts, pfws_engine** out, const char** out_error)
+{
 	if (!opts || !out || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -239,20 +259,24 @@ extern "C" pfws_status pfws_engine_create(const pfws_options* opts, pfws_engine*
 		initRoblox(static_cast<const char*>(opts->user_data));
 		*out = reinterpret_cast<pfws_engine*>(new Engine());
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_INTERNAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown engine initialization error");
 		return PFWS_ERR_INTERNAL;
 	}
 }
 
-extern "C" void pfws_engine_destroy(pfws_engine* engine) {
+extern "C" void pfws_engine_destroy(pfws_engine* engine)
+{
 	delete reinterpret_cast<Engine*>(engine);
 }
 
-extern "C" pfws_status pfws_env_create(pfws_engine* engine, pfws_environment** out, const char** out_error) {
+extern "C" pfws_status pfws_env_create(pfws_engine* engine, pfws_environment** out, const char** out_error)
+{
 	if (!engine || !out || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -263,16 +287,19 @@ extern "C" pfws_status pfws_env_create(pfws_engine* engine, pfws_environment** o
 		environment->dataModel = RBX::DataModel::createDataModel();
 		*out = reinterpret_cast<pfws_environment*>(environment);
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_INTERNAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown environment creation error");
 		return PFWS_ERR_INTERNAL;
 	}
 }
 
-extern "C" void pfws_env_destroy(pfws_environment* env) {
+extern "C" void pfws_env_destroy(pfws_environment* env)
+{
 	auto* environment = reinterpret_cast<Environment*>(env);
 	if (!environment) {
 		return;
@@ -289,7 +316,8 @@ extern "C" pfws_status pfws_env_eval(
 	pfws_value** out_values,
 	size_t* out_count,
 	const char** out_error
-) {
+)
+{
 	if (!env || !validPointers(req, out_values, out_count, out_error)) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -329,7 +357,8 @@ extern "C" pfws_status pfws_env_eval(
 			auto parsed = nlohmann::json::parse(text ? text : "", nullptr, false);
 			if (!parsed.is_discarded()) {
 				convertJson(parsed, arg, 1);
-			} else if (text) {
+			}
+			else if (text) {
 				arg = std::string(text);
 			}
 			args.push_back(arg);
@@ -337,9 +366,8 @@ extern "C" pfws_status pfws_env_eval(
 
 		const char* name = req->chunk_name ? req->chunk_name : "chunk";
 		RBX::DataModel::Lock dataModelLock(environment->dataModel);
-		RBX::ScriptContext* context = environment->dataModel
-			? environment->dataModel->create<RBX::ScriptContext>()
-			: nullptr;
+		RBX::ScriptContext* context =
+			environment->dataModel ? environment->dataModel->create<RBX::ScriptContext>() : nullptr;
 		if (!context) {
 			setError(out_error, "failed to create ScriptContext in job environment");
 			return PFWS_ERR_INTERNAL;
@@ -360,16 +388,19 @@ extern "C" pfws_status pfws_env_eval(
 			*out_count = count;
 		}
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_EVAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown evaluation error");
 		return PFWS_ERR_EVAL;
 	}
 }
 
-extern "C" pfws_status pfws_env_load_place(pfws_environment* env, const char* xml, size_t len, const char** out_error) {
+extern "C" pfws_status pfws_env_load_place(pfws_environment* env, const char* xml, size_t len, const char** out_error)
+{
 	if (!env || !xml || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -410,16 +441,19 @@ extern "C" pfws_status pfws_env_load_place(pfws_environment* env, const char* xm
 		}
 		runService->run();
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_EVAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown place load error");
 		return PFWS_ERR_EVAL;
 	}
 }
 
-extern "C" pfws_status pfws_env_step(pfws_environment* env, double dt, double* out_time, const char** out_error) {
+extern "C" pfws_status pfws_env_step(pfws_environment* env, double dt, double* out_time, const char** out_error)
+{
 	if (!env || !out_time || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -439,16 +473,19 @@ extern "C" pfws_status pfws_env_step(pfws_environment* env, double dt, double* o
 		environment->dataModel->step(static_cast<float>(dt));
 		*out_time = environment->dataModel->getSimTime();
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_INTERNAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown step error");
 		return PFWS_ERR_INTERNAL;
 	}
 }
 
-extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json, const char** out_error) {
+extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json, const char** out_error)
+{
 	if (!env || !out_json || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -501,10 +538,20 @@ extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json,
 				entry["parentPath"] = part->getParent() ? pathOf(part->getParent()) : std::string();
 				entry["name"] = part->getName();
 				entry["class"] = part->getClassNameStr();
-				entry["cf"] = {cf.translation.x, cf.translation.y, cf.translation.z,
-					cf.rotation[0][0], cf.rotation[0][1], cf.rotation[0][2],
-					cf.rotation[1][0], cf.rotation[1][1], cf.rotation[1][2],
-					cf.rotation[2][0], cf.rotation[2][1], cf.rotation[2][2]};
+				entry["cf"] = {
+					cf.translation.x,
+					cf.translation.y,
+					cf.translation.z,
+					cf.rotation[0][0],
+					cf.rotation[0][1],
+					cf.rotation[0][2],
+					cf.rotation[1][0],
+					cf.rotation[1][1],
+					cf.rotation[1][2],
+					cf.rotation[2][0],
+					cf.rotation[2][1],
+					cf.rotation[2][2]
+				};
 				entry["size"] = {size.x, size.y, size.z};
 				entry["anchored"] = part->getAnchored();
 				entry["color"] = {color.r, color.g, color.b};
@@ -518,16 +565,21 @@ extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json,
 			return PFWS_ERR_INTERNAL;
 		}
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_INTERNAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown snapshot error");
 		return PFWS_ERR_INTERNAL;
 	}
 }
 
-extern "C" pfws_status pfws_env_set_part(pfws_environment* env, const char* path, const double* cf12, const char** out_error) {
+extern "C" pfws_status pfws_env_set_part(
+	pfws_environment* env, const char* path, const double* cf12, const char** out_error
+)
+{
 	if (!env || !path || !cf12 || !out_error) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -556,7 +608,8 @@ extern "C" pfws_status pfws_env_set_part(pfws_environment* env, const char* path
 			int ordinal = 0;
 			try {
 				ordinal = std::stoi(segment.substr(hash + 1));
-			} catch (...) {
+			}
+			catch (...) {
 				setError(out_error, "malformed part path ordinal");
 				return PFWS_ERR_INVALID_ARG;
 			}
@@ -589,29 +642,33 @@ extern "C" pfws_status pfws_env_set_part(pfws_environment* env, const char* path
 		}
 		G3D::CoordinateFrame frame(
 			G3D::Matrix3(
-				static_cast<float>(cf12[3]), static_cast<float>(cf12[4]), static_cast<float>(cf12[5]),
-				static_cast<float>(cf12[6]), static_cast<float>(cf12[7]), static_cast<float>(cf12[8]),
-				static_cast<float>(cf12[9]), static_cast<float>(cf12[10]), static_cast<float>(cf12[11])
+				static_cast<float>(cf12[3]),
+				static_cast<float>(cf12[4]),
+				static_cast<float>(cf12[5]),
+				static_cast<float>(cf12[6]),
+				static_cast<float>(cf12[7]),
+				static_cast<float>(cf12[8]),
+				static_cast<float>(cf12[9]),
+				static_cast<float>(cf12[10]),
+				static_cast<float>(cf12[11])
 			),
 			G3D::Vector3(static_cast<float>(cf12[0]), static_cast<float>(cf12[1]), static_cast<float>(cf12[2]))
 		);
 		part->setCoordinateFrame(frame);
 		return PFWS_OK;
-	} catch (const std::exception& error) {
+	}
+	catch (const std::exception& error) {
 		setError(out_error, error.what());
 		return PFWS_ERR_INTERNAL;
-	} catch (...) {
+	}
+	catch (...) {
 		setError(out_error, "unknown set_part error");
 		return PFWS_ERR_INTERNAL;
 	}
 }
 
-extern "C" pfws_status pfws_engine_take_logs(
-	pfws_engine* engine,
-	size_t max,
-	pfws_log_message** out,
-	size_t* out_count
-) {
+extern "C" pfws_status pfws_engine_take_logs(pfws_engine* engine, size_t max, pfws_log_message** out, size_t* out_count)
+{
 	if (!engine || !out || !out_count) {
 		return PFWS_ERR_INVALID_ARG;
 	}
@@ -642,11 +699,13 @@ extern "C" pfws_status pfws_engine_take_logs(
 	return PFWS_OK;
 }
 
-extern "C" void pfws_free_string(const char* text) {
+extern "C" void pfws_free_string(const char* text)
+{
 	std::free(const_cast<char*>(text));
 }
 
-extern "C" void pfws_free_values(pfws_value* values, size_t count) {
+extern "C" void pfws_free_values(pfws_value* values, size_t count)
+{
 	if (!values) {
 		return;
 	}
@@ -656,7 +715,8 @@ extern "C" void pfws_free_values(pfws_value* values, size_t count) {
 	std::free(values);
 }
 
-extern "C" void pfws_free_logs(pfws_log_message* messages, size_t count) {
+extern "C" void pfws_free_logs(pfws_log_message* messages, size_t count)
+{
 	if (!messages) {
 		return;
 	}

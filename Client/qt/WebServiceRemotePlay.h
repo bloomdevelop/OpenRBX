@@ -26,10 +26,9 @@
 //    run only on the server.
 
 #include <QProcess>
-
+#include <QString>
 #include <atomic>
 #include <map>
-#include <QString>
 #include <memory>
 #include <set>
 #include <string>

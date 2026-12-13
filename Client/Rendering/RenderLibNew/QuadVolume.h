@@ -99,10 +99,10 @@ protected:
 		// counts below distribute this total exactly (no truncation), so
 		// the subdivision along the strip axis is elements[stripIndex]
 		// whenever that exceeds the strip count.
-		const int stripAxisCells = std::max(strips, std::max(1, (int)elements[stripIndex]));
+		const int stripAxisCells = std::max(strips, std::max(1, (int) elements[stripIndex]));
 
 		G3D::Vector2int16 stripElements;
-		stripElements[stripIndex] = std::max<G3D::int16>(1, (G3D::int16)(stripAxisCells / strips));
+		stripElements[stripIndex] = std::max<G3D::int16>(1, (G3D::int16) (stripAxisCells / strips));
 		stripElements[1 - stripIndex] = std::max<G3D::int16>(1, elements[1 - stripIndex]);
 
 		const float faceZ = localRadius.z;
@@ -154,9 +154,7 @@ protected:
 				maxCorner[stripIndex] = minCorner[stripIndex] + 4.0;
 			}
 
-			stripElements[stripIndex] = (G3D::int16)(
-				stripAxisCells / strips + (i < stripAxisCells % strips ? 1 : 0)
-			);
+			stripElements[stripIndex] = (G3D::int16) (stripAxisCells / strips + (i < stripAxisCells % strips ? 1 : 0));
 			buildFace<face>(
 				deform, G3D::Rect2D::xyxy(minCorner, maxCorner), faceZ, texCoord, texDelta, stripIndex, stripElements
 			);

@@ -1,25 +1,23 @@
 #include "WebServiceRemotePlay.h"
 
-#include "util/standardout.h"
 #include "network/Players.h"
+#include "util/standardout.h"
 #include "v8datamodel/DataModel.h"
 #include "v8datamodel/ModelInstance.h"
 #include "v8datamodel/PartInstance.h"
 #include "v8tree/Instance.h"
 
+#include <G3D/CoordinateFrame.h>
+#include <G3D/Matrix3.h>
 #include <QCoreApplication>
-#include <QStringList>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QStringList>
 #include <QThread>
-
-#include <G3D/CoordinateFrame.h>
-#include <G3D/Matrix3.h>
 #include <curl/curl.h>
-
 #include <set>
 #include <stdexcept>
 
@@ -217,14 +215,18 @@ bool WebServiceRemotePlay::start(const std::string& xml)
 	}
 	baseUrl = "http://127.0.0.1:" + std::to_string(port);
 
-	QStringList args{QStringLiteral("--host"), QStringLiteral("127.0.0.1"), QStringLiteral("--port"), QString::number(port)};
+	QStringList args{
+		QStringLiteral("--host"), QStringLiteral("127.0.0.1"), QStringLiteral("--port"), QString::number(port)
+	};
 	const QString contentDir = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("content"));
 	if (QFileInfo(contentDir).isDir()) {
 		args << QStringLiteral("--content") << contentDir;
 	}
 	process.start(exe, args);
 	if (!process.waitForStarted(5000)) {
-		RBX::StandardOut::singleton()->print(RBX::MESSAGE_WARNING, "WebService: failed to start %s", exe.toUtf8().constData());
+		RBX::StandardOut::singleton()->print(
+			RBX::MESSAGE_WARNING, "WebService: failed to start %s", exe.toUtf8().constData()
+		);
 		return false;
 	}
 
@@ -252,7 +254,9 @@ bool WebServiceRemotePlay::start(const std::string& xml)
 		const std::string jobPath = "/api/jobs/" + jobId.toStdString();
 		httpRequest("POST", jobPath, "{\"script\":\"\",\"timeout\":3600}", 5000);
 		QJsonObject loadBody{{QStringLiteral("xml"), QString::fromStdString(xml)}};
-		httpRequest("POST", jobPath + "/load", QJsonDocument(loadBody).toJson(QJsonDocument::Compact).toStdString(), 60000);
+		httpRequest(
+			"POST", jobPath + "/load", QJsonDocument(loadBody).toJson(QJsonDocument::Compact).toStdString(), 60000
+		);
 	}
 	catch (const std::exception& error) {
 		RBX::StandardOut::singleton()->print(RBX::MESSAGE_WARNING, "WebService: %s", error.what());
@@ -267,7 +271,9 @@ bool WebServiceRemotePlay::start(const std::string& xml)
 	stoppedFlag.store(false);
 	pausedFlag.store(false);
 	activeFlag.store(true);
-	RBX::StandardOut::singleton()->print(RBX::MESSAGE_INFO, "WebService: remote play loaded place on %s", baseUrl.c_str());
+	RBX::StandardOut::singleton()->print(
+		RBX::MESSAGE_INFO, "WebService: remote play loaded place on %s", baseUrl.c_str()
+	);
 	return true;
 }
 
@@ -346,8 +352,7 @@ void WebServiceRemotePlay::remoteStep(float dt)
 			std::set<QString> characterPaths;
 			{
 				RBX::DataModel::Lock lock(dataModel);
-				if (RBX::ModelInstance* character =
-						RBX::Network::Players::findLocalCharacter(dataModel.get())) {
+				if (RBX::ModelInstance* character = RBX::Network::Players::findLocalCharacter(dataModel.get())) {
 					QJsonArray parts;
 					character->visitDescendents([&](const std::shared_ptr<RBX::Instance>& instance) {
 						auto* part = dynamic_cast<RBX::PartInstance*>(instance.get());
@@ -357,14 +362,26 @@ void WebServiceRemotePlay::remoteStep(float dt)
 						const QString path = pathOf(part);
 						characterPaths.insert(path);
 						const G3D::CoordinateFrame& cf = part->getCoordinateFrame();
-						parts.append(QJsonObject{
-							{QStringLiteral("path"), path},
-							{QStringLiteral("cf"),
-								QJsonArray{
-									cf.translation.x, cf.translation.y, cf.translation.z,
-									cf.rotation[0][0], cf.rotation[0][1], cf.rotation[0][2],
-									cf.rotation[1][0], cf.rotation[1][1], cf.rotation[1][2],
-									cf.rotation[2][0], cf.rotation[2][1], cf.rotation[2][2]}}});
+						parts.append(
+							QJsonObject{
+								{QStringLiteral("path"), path},
+								{QStringLiteral("cf"),
+								 QJsonArray{
+									 cf.translation.x,
+									 cf.translation.y,
+									 cf.translation.z,
+									 cf.rotation[0][0],
+									 cf.rotation[0][1],
+									 cf.rotation[0][2],
+									 cf.rotation[1][0],
+									 cf.rotation[1][1],
+									 cf.rotation[1][2],
+									 cf.rotation[2][0],
+									 cf.rotation[2][1],
+									 cf.rotation[2][2]
+								 }}
+							}
+						);
 					});
 					stepBody[QStringLiteral("parts")] = parts;
 				}
@@ -379,8 +396,7 @@ void WebServiceRemotePlay::remoteStep(float dt)
 					// Recompute the character set under this lock: the
 					// snapshot must never overwrite client-owned parts.
 					characterPaths.clear();
-					if (RBX::ModelInstance* character =
-							RBX::Network::Players::findLocalCharacter(dataModel.get())) {
+					if (RBX::ModelInstance* character = RBX::Network::Players::findLocalCharacter(dataModel.get())) {
 						character->visitDescendents([&](const std::shared_ptr<RBX::Instance>& instance) {
 							if (dynamic_cast<RBX::PartInstance*>(instance.get())) {
 								characterPaths.insert(pathOf(instance.get()));
@@ -450,15 +466,23 @@ void WebServiceRemotePlay::applySnapshotLocked(const QByteArray& json, const std
 			part->setName(entry.value(QStringLiteral("name")).toString().toStdString());
 			const QJsonArray size = entry.value(QStringLiteral("size")).toArray();
 			if (size.size() == 3) {
-				part->setPartSizeXml(G3D::Vector3(
-					static_cast<float>(size[0].toDouble()), static_cast<float>(size[1].toDouble()), static_cast<float>(size[2].toDouble())
-				));
+				part->setPartSizeXml(
+					G3D::Vector3(
+						static_cast<float>(size[0].toDouble()),
+						static_cast<float>(size[1].toDouble()),
+						static_cast<float>(size[2].toDouble())
+					)
+				);
 			}
 			const QJsonArray color = entry.value(QStringLiteral("color")).toArray();
 			if (color.size() == 3) {
-				part->setColor3(G3D::Color3(
-					static_cast<float>(color[0].toDouble()), static_cast<float>(color[1].toDouble()), static_cast<float>(color[2].toDouble())
-				));
+				part->setColor3(
+					G3D::Color3(
+						static_cast<float>(color[0].toDouble()),
+						static_cast<float>(color[1].toDouble()),
+						static_cast<float>(color[2].toDouble())
+					)
+				);
 			}
 			// Server-spawned parts are server-simulated: keep them
 			// anchored locally (snapshot transforms drive them).

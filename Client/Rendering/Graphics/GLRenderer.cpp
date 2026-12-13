@@ -1976,8 +1976,16 @@ bool GLRenderer::createShadows()
 	glGenTextures(1, &m_shadowMap.colorTexture);
 	glBindTexture(GL_TEXTURE_2D, m_shadowMap.colorTexture);
 	glTexImage2D(
-		GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), size * columns, size * rows, 0, GL_RGBA,
-		GL_UNSIGNED_BYTE, nullptr);
+		GL_TEXTURE_2D,
+		0,
+		colorTextureInternalFormat(m_dialect),
+		size * columns,
+		size * rows,
+		0,
+		GL_RGBA,
+		GL_UNSIGNED_BYTE,
+		nullptr
+	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2255,7 +2263,9 @@ bool GLRenderer::createLocalShadowMap(int slot, bool cube, int size)
 
 		glGenTextures(1, &map.colorTexture);
 		glBindTexture(GL_TEXTURE_2D, map.colorTexture);
-		glTexImage2D(GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexImage2D(
+			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr
+		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2620,8 +2630,7 @@ void GLRenderer::createSceneFramebuffer()
 	m_renderHeight = m_viewportHeight;
 	// A requested-but-unavailable post program must not divert rendering
 	// into a scene FBO that then has no presentation path.
-	const bool postActive =
-		(m_toneMapping || m_depthBlur) && m_postShader && m_postShader->program != 0;
+	const bool postActive = (m_toneMapping || m_depthBlur) && m_postShader && m_postShader->program != 0;
 
 	// Cap internal scene pixels: fragment cost scales with window area and
 	// integrated GPUs cannot hold 60fps at large windows. The 2D pass still
@@ -2651,8 +2660,16 @@ void GLRenderer::createSceneFramebuffer()
 	glGenTextures(1, &m_sceneColorTexture);
 	glBindTexture(GL_TEXTURE_2D, m_sceneColorTexture);
 	glTexImage2D(
-		GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), m_renderWidth, m_renderHeight, 0, GL_RGBA,
-		GL_UNSIGNED_BYTE, nullptr);
+		GL_TEXTURE_2D,
+		0,
+		colorTextureInternalFormat(m_dialect),
+		m_renderWidth,
+		m_renderHeight,
+		0,
+		GL_RGBA,
+		GL_UNSIGNED_BYTE,
+		nullptr
+	);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -2932,8 +2949,16 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 
 	if (desc.generateMipmaps) {
 		glTexImage2D(
-			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), desc.width, desc.height, 0, GL_RGBA,
-			GL_UNSIGNED_BYTE, pixels.data());
+			GL_TEXTURE_2D,
+			0,
+			colorTextureInternalFormat(m_dialect),
+			desc.width,
+			desc.height,
+			0,
+			GL_RGBA,
+			GL_UNSIGNED_BYTE,
+			pixels.data()
+		);
 		if (GL::GenerateMipmap) {
 			GL::GenerateMipmap(GL_TEXTURE_2D);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -2944,8 +2969,16 @@ TextureRef GLRenderer::createTexture(const TextureDesc& desc)
 	}
 	else {
 		glTexImage2D(
-			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), desc.width, desc.height, 0, GL_RGBA,
-			GL_UNSIGNED_BYTE, pixels.data());
+			GL_TEXTURE_2D,
+			0,
+			colorTextureInternalFormat(m_dialect),
+			desc.width,
+			desc.height,
+			0,
+			GL_RGBA,
+			GL_UNSIGNED_BYTE,
+			pixels.data()
+		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, desc.nearest ? GL_NEAREST : GL_LINEAR);
 	}
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, desc.nearest ? GL_NEAREST : GL_LINEAR);
@@ -3448,8 +3481,8 @@ void GLRenderer::renderShadowPass()
 					  : (instanced ? m_shadowShader->programInstanced : m_shadowShader->program);
 		const GLint lightVP =
 			depthOnly ? (instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection)
-			: tinted  ? (tintedInstanced ? m_shadowShader->lightViewProjectionTintedInstanced
-										 : m_shadowShader->lightViewProjectionTinted)
+			: tinted ? (tintedInstanced ? m_shadowShader->lightViewProjectionTintedInstanced
+										: m_shadowShader->lightViewProjectionTinted)
 					 : (instanced ? m_shadowShader->lightViewProjectionInstanced : m_shadowShader->lightViewProjection);
 		useProgramCached(program);
 		glUniformMatrix4fv(lightVP, 1, GL_FALSE, m_cascadeViewProjections[cascadeIndex].m);
@@ -4773,8 +4806,8 @@ void GLRenderer::setupAttribs(AttribLayout layout, unsigned int vertexBuffer)
 	}
 	// The post quad buffer is packed vec2[4], not Vertex records.
 	const GLsizei stride = layout == AttribLayout::Position ? static_cast<GLsizei>(sizeof(Vec3))
-		: layout == AttribLayout::Post ? static_cast<GLsizei>(2 * sizeof(float))
-									 : static_cast<GLsizei>(sizeof(Vertex));
+						   : layout == AttribLayout::Post   ? static_cast<GLsizei>(2 * sizeof(float))
+															: static_cast<GLsizei>(sizeof(Vertex));
 	auto attrib = [stride](int index, GLint size, GLenum type, GLboolean normalized, std::size_t offset) {
 		glEnableVertexAttribArray(index);
 		glVertexAttribPointer(index, size, type, normalized, stride, reinterpret_cast<void*>(offset));
@@ -5461,8 +5494,16 @@ bool GLRenderer::readPixels(int x, int y, int width, int height, std::vector<std
 		glGenTextures(1, &m_readbackTexture);
 		glBindTexture(GL_TEXTURE_2D, m_readbackTexture);
 		glTexImage2D(
-			GL_TEXTURE_2D, 0, colorTextureInternalFormat(m_dialect), width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-			nullptr);
+			GL_TEXTURE_2D,
+			0,
+			colorTextureInternalFormat(m_dialect),
+			width,
+			height,
+			0,
+			GL_RGBA,
+			GL_UNSIGNED_BYTE,
+			nullptr
+		);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

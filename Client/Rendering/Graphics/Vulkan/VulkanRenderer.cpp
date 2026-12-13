@@ -152,15 +152,15 @@ struct PipelineKey
 	{
 		return std::tie(kind, blend, textured, alphaTest, doubleSided, depthWrite, depthTest, polygonOffset) <
 			   std::tie(
-																									other.kind,
-																									other.blend,
-																									other.textured,
-																									other.alphaTest,
-																									other.doubleSided,
-																									other.depthWrite,
-																									other.depthTest,
-																									other.polygonOffset
-																								);
+				   other.kind,
+				   other.blend,
+				   other.textured,
+				   other.alphaTest,
+				   other.doubleSided,
+				   other.depthWrite,
+				   other.depthTest,
+				   other.polygonOffset
+			   );
 	}
 };
 
@@ -637,11 +637,11 @@ struct VulkanRenderer::Impl
 		barrier.dstAccessMask = newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
 									? VK_ACCESS_TRANSFER_WRITE_BIT
 									: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-		VkPipelineStageFlags sourceStage = oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
-											   ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-											   : (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-													  ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-													  : VK_PIPELINE_STAGE_TRANSFER_BIT);
+		VkPipelineStageFlags sourceStage =
+			oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
+				? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+				: (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+																		 : VK_PIPELINE_STAGE_TRANSFER_BIT);
 		VkPipelineStageFlags destinationStage =
 			(newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
 				? VK_PIPELINE_STAGE_TRANSFER_BIT
@@ -1559,8 +1559,7 @@ struct VulkanRenderer::Impl
 		// Core Vulkan has no polygon offset; depth bias is its equivalent.
 		// Materials with polygonOffset (decals) get a negative bias variant
 		// so coplanar quads win the depth test against their surface.
-		rasterization.depthBiasEnable =
-			(key.kind == PipelineKind::Shadow || key.polygonOffset) ? VK_TRUE : VK_FALSE;
+		rasterization.depthBiasEnable = (key.kind == PipelineKind::Shadow || key.polygonOffset) ? VK_TRUE : VK_FALSE;
 		rasterization.depthBiasConstantFactor = key.kind == PipelineKind::Shadow ? 1.5f : -2.0f;
 		rasterization.depthBiasSlopeFactor = key.kind == PipelineKind::Shadow ? 2.0f : -2.0f;
 		switch (key.kind) {
@@ -1761,7 +1760,10 @@ struct VulkanRenderer::Impl
 					skyMemory
 				)) {
 				void* mapped = nullptr;
-				if (resultOk(vk().vkMapMemory(device, skyMemory, 0, kSkyVertexCount * sizeof(MeshVertex), 0, &mapped), "sky map")) {
+				if (resultOk(
+						vk().vkMapMemory(device, skyMemory, 0, kSkyVertexCount * sizeof(MeshVertex), 0, &mapped),
+						"sky map"
+					)) {
 					MeshVertex* vertices = static_cast<MeshVertex*>(mapped);
 					for (std::uint32_t i = 0; i < kSkyVertexCount; ++i) {
 						vertices[i] = MeshVertex{};
@@ -1901,8 +1903,7 @@ struct VulkanRenderer::Impl
 								   finiteVec(source.right) && finiteVec(source.up) &&
 								   std::isfinite(source.brightness) && std::isfinite(source.range) &&
 								   std::isfinite(source.angleDegrees) && source.range > 0.0f &&
-								   source.brightness > 0.0f &&
-								   source.color.r + source.color.g + source.color.b > 0.0f;
+								   source.brightness > 0.0f && source.color.r + source.color.g + source.color.b > 0.0f;
 				if (source.castShadows && valid) {
 					candidates.push_back(i);
 				}
@@ -1934,8 +1935,7 @@ struct VulkanRenderer::Impl
 				uniforms.localShadowMeta[slot][1] = cube ? 1.0f : 0.0f;
 				uniforms.localShadowMeta[slot][2] = source.range;
 				if (cube) {
-					const Mat4 projection =
-						Mat4::perspective(pi * 0.5f, 1.0f, 0.05f, std::max(source.range, 0.1f));
+					const Mat4 projection = Mat4::perspective(pi * 0.5f, 1.0f, 0.05f, std::max(source.range, 0.1f));
 					for (int face = 0; face < 6; ++face) {
 						const Mat4 view =
 							Mat4::lookAt(source.position, source.position + cubeForward[face], cubeUp[face]);
@@ -1957,18 +1957,12 @@ struct VulkanRenderer::Impl
 					const float halfAngle = std::clamp(source.angleDegrees * 0.5f, 0.5f, 89.0f);
 					float aspect = 1.0f;
 					if (source.type == LocalLightType::Surface && source.halfHeight > 0.001f) {
-						aspect = std::clamp(
-							source.halfWidth / std::max(source.halfHeight, 0.001f), 0.05f, 20.0f
-						);
+						aspect = std::clamp(source.halfWidth / std::max(source.halfHeight, 0.001f), 0.05f, 20.0f);
 					}
-					const Mat4 viewProjection = correction *
-												Mat4::perspective(
-													halfAngle * 2.0f * pi / 180.0f,
-													aspect,
-													0.05f,
-													std::max(source.range, 0.1f)
-												) *
-												Mat4::lookAt(source.position, source.position + direction, up);
+					const Mat4 viewProjection =
+						correction *
+						Mat4::perspective(halfAngle * 2.0f * pi / 180.0f, aspect, 0.05f, std::max(source.range, 0.1f)) *
+						Mat4::lookAt(source.position, source.position + direction, up);
 					copyMat4(uniforms.localShadowVP[slot], viewProjection);
 					scratchViewProjections[slot * 6] = viewProjection;
 					scratchFilled[slot * 6] = true;
@@ -1997,9 +1991,7 @@ struct VulkanRenderer::Impl
 			}
 			SceneUniform scratch = uniforms;
 			copyMat4(scratch.lightViewProjection, scratchViewProjections[i]);
-			std::memcpy(
-				static_cast<std::uint8_t*>(sceneMapped) + sceneStride * (1 + i), &scratch, sizeof(scratch)
-			);
+			std::memcpy(static_cast<std::uint8_t*>(sceneMapped) + sceneStride * (1 + i), &scratch, sizeof(scratch));
 		}
 	}
 
@@ -2253,11 +2245,14 @@ struct VulkanRenderer::Impl
 			std::uint8_t* output = pixels.data() + static_cast<std::size_t>(layer * faceBytes);
 			const int copyWidth = std::min(width, std::max(0, source.width));
 			const int copyHeight = std::min(height, std::max(0, source.height));
-			const int sourceChannels = source.channels != 0 ? source.channels
-				: (source.format == TextureFormat::RGBA8 ? 4 : (source.format == TextureFormat::Alpha8 ? 1 : 3));
+			const int sourceChannels =
+				source.channels != 0
+					? source.channels
+					: (source.format == TextureFormat::RGBA8 ? 4 : (source.format == TextureFormat::Alpha8 ? 1 : 3));
 			for (int row = 0; row < copyHeight; ++row) {
 				for (int col = 0; col < copyWidth; ++col) {
-					const std::size_t pixel = static_cast<std::size_t>(row) * static_cast<std::size_t>(source.width) + col;
+					const std::size_t pixel =
+						static_cast<std::size_t>(row) * static_cast<std::size_t>(source.width) + col;
 					std::uint8_t* dst = output + (static_cast<std::size_t>(row) * width + col) * 4;
 					if (!input) {
 						dst[0] = dst[1] = dst[2] = dst[3] = 255;
@@ -2554,7 +2549,9 @@ struct VulkanRenderer::Impl
 			)) {
 			return;
 		}
-		vk().vkMapMemory(device, objectMemory, 0, static_cast<VkDeviceSize>(uboAlignment) * newCapacity, 0, &objectMapped);
+		vk().vkMapMemory(
+			device, objectMemory, 0, static_cast<VkDeviceSize>(uboAlignment) * newCapacity, 0, &objectMapped
+		);
 		VkDescriptorBufferInfo objectInfo{};
 		objectInfo.buffer = objectBuffer;
 		objectInfo.range = sizeof(Mat4);
@@ -2857,8 +2854,13 @@ struct VulkanRenderer::Impl
 			VkImageView attachment = texture.view;
 			if (cube) {
 				texture.faceViews[face] = createView(
-					texture.image, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_VIEW_TYPE_2D,
-					static_cast<std::uint32_t>(face), 1, 1
+					texture.image,
+					kDepthFormat,
+					VK_IMAGE_ASPECT_DEPTH_BIT,
+					VK_IMAGE_VIEW_TYPE_2D,
+					static_cast<std::uint32_t>(face),
+					1,
+					1
 				);
 				attachment = texture.faceViews[face];
 			}
@@ -2871,7 +2873,10 @@ struct VulkanRenderer::Impl
 			info.height = static_cast<std::uint32_t>(size);
 			info.layers = 1;
 			if (attachment == VK_NULL_HANDLE ||
-				!resultOk(vk().vkCreateFramebuffer(device, &info, nullptr, &texture.framebuffers[face]), "local shadow framebuffer")) {
+				!resultOk(
+					vk().vkCreateFramebuffer(device, &info, nullptr, &texture.framebuffers[face]),
+					"local shadow framebuffer"
+				)) {
 				destroyLocalShadowTexture(texture);
 				return false;
 			}
@@ -2982,7 +2987,9 @@ struct VulkanRenderer::Impl
 						continue;
 					}
 					bindCommon(frameCommand, sceneOffset, writeObject(caster.pending->transform));
-					bindGeometry(frameCommand, caster.mesh->vertexBuffer, caster.mesh->indexBuffer, 0, 0, VK_INDEX_TYPE_UINT32);
+					bindGeometry(
+						frameCommand, caster.mesh->vertexBuffer, caster.mesh->indexBuffer, 0, 0, VK_INDEX_TYPE_UINT32
+					);
 					vk().vkCmdDrawIndexed(frameCommand, caster.mesh->indexCount, 1, 0, 0, 0);
 					++stats.drawCalls;
 					stats.triangles += caster.mesh->indexCount / 3;

@@ -52,7 +52,9 @@ public:
 
 	TextureProxyRef alphaOnlyVersion();
 
-	std::shared_ptr<RBX::Graphics::Texture> resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer) override;
+	std::shared_ptr<RBX::Graphics::Texture> resolveGL(
+		const std::shared_ptr<RBX::Graphics::Renderer>& renderer
+	) override;
 	void setRepeat(bool repeat) { m_repeat = repeat; }
 	std::shared_ptr<RBX::Graphics::Texture> getGLIfResolved() const { return m_glTexture; }
 

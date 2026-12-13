@@ -46,7 +46,9 @@ TextureProxy::~TextureProxy()
 	}
 }
 
-std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer)
+std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(
+	const std::shared_ptr<RBX::Graphics::Renderer>& renderer
+)
 {
 	if (m_glTexture || !renderer) {
 		return m_glTexture;

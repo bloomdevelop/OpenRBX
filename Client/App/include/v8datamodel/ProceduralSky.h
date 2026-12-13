@@ -143,15 +143,9 @@ public:
 		return clamped * 114.59155902616465f; // 2 * radius * rad2deg
 	}
 
-	float sanitizedTurbidity() const
-	{
-		return std::isfinite(turbidity) ? std::clamp(turbidity, 0.2f, 30.0f) : 2.0f;
-	}
+	float sanitizedTurbidity() const { return std::isfinite(turbidity) ? std::clamp(turbidity, 0.2f, 30.0f) : 2.0f; }
 
-	float sanitizedExposure() const
-	{
-		return std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 16.0f) : 1.0f;
-	}
+	float sanitizedExposure() const { return std::isfinite(exposure) ? std::clamp(exposure, 0.0f, 16.0f) : 1.0f; }
 
 	static G3D::Vector3 directionForFacePixel(Face face, float u, float v);
 	static int facePixelCount(int faceSize) { return faceSize * faceSize * 3; }

@@ -143,7 +143,8 @@ std::string ThumbnailGenerator::clickTexture(std::string textureId, std::string 
 			// whatever the offscreen target previously contained.
 			renderer->drawRect(
 				RBX::Graphics::Rect::xyxy(0.0f, 0.0f, static_cast<float>(cx), static_cast<float>(cy)),
-				RBX::Graphics::Color4(0.0f, 0.0f, 0.0f, 0.0f), RBX::Graphics::BlendMode::None
+				RBX::Graphics::Color4(0.0f, 0.0f, 0.0f, 0.0f),
+				RBX::Graphics::BlendMode::None
 			);
 			if (image.setImage(&adorn, RBX::TextureId(textureId))) {
 				RBX::Rect rect(0, 0, cx, cy);

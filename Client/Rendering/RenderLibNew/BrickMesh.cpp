@@ -102,8 +102,7 @@ void meshFace(
 	// Parts thinner than the inset would otherwise get negative corners:
 	// FLAT faces mirror (culled), tile loops emit nothing and the corner
 	// extraction below reads out of bounds. Clamp to a degenerate face.
-	faceCorner = G3D::Vector3(
-		std::max(0.0f, faceCorner.x), std::max(0.0f, faceCorner.y), std::max(0.0f, faceCorner.z));
+	faceCorner = G3D::Vector3(std::max(0.0f, faceCorner.x), std::max(0.0f, faceCorner.y), std::max(0.0f, faceCorner.z));
 
 	G3D::Vector2 studsPerTile(0.0f, 0.0f);
 	G3D::Vector2 textureOffset(0.0f, 0.0f);

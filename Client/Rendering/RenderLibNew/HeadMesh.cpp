@@ -101,9 +101,8 @@ inline void CylinderTransform::operator()(
 	const float bevelLength = bevel * 1.57079637f;
 	const float squish = bevelLength / (radius.y + bevelLength - bevel);
 
-	tex.y = upperHemisphere
-				? tex.y * squish
-				: 2 * radius.y - (1.0 - (float) ((tex.y - radius.y) / radius.y)) * squish * radius.y;
+	tex.y = upperHemisphere ? tex.y * squish
+							: 2 * radius.y - (1.0 - (float) ((tex.y - radius.y) / radius.y)) * squish * radius.y;
 }
 
 inline void EndcapTransform::operator()(

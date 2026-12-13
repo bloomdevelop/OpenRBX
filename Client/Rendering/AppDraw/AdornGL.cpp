@@ -12,12 +12,11 @@
 #include <G3D/Vector2.h>
 #include <G3D/Vector3.h>
 #include <G3D/g3dmath.h>
-#include <rbxgraphics/Renderer.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <rbxgraphics/Renderer.h>
 
 namespace RBX {
 
@@ -27,7 +26,8 @@ Graphics::Mat4 toMat4(const G3D::CoordinateFrame& frame)
 {
 	const G3D::Matrix3& r = frame.rotation;
 	return Graphics::Mat4::fromBasis(
-		Graphics::Vec3(r[0][0], r[1][0], r[2][0]), Graphics::Vec3(r[0][1], r[1][1], r[2][1]),
+		Graphics::Vec3(r[0][0], r[1][0], r[2][0]),
+		Graphics::Vec3(r[0][1], r[1][1], r[2][1]),
 		Graphics::Vec3(r[0][2], r[1][2], r[2][2]),
 		Graphics::Vec3(frame.translation.x, frame.translation.y, frame.translation.z)
 	);
@@ -84,8 +84,12 @@ Graphics::Vertex makeVertex(float x, float y, float z, float nx, float ny, float
 }
 
 void addQuad(
-	std::vector<Graphics::Vertex>& vertices, std::vector<std::uint32_t>& indices, const G3D::Vector3& a,
-	const G3D::Vector3& b, const G3D::Vector3& c, const G3D::Vector3& d
+	std::vector<Graphics::Vertex>& vertices,
+	std::vector<std::uint32_t>& indices,
+	const G3D::Vector3& a,
+	const G3D::Vector3& b,
+	const G3D::Vector3& c,
+	const G3D::Vector3& d
 )
 {
 	std::uint32_t base = static_cast<std::uint32_t>(vertices.size());
@@ -105,8 +109,11 @@ void addQuad(
 }
 
 void addWireSegment(
-	std::vector<Graphics::Vertex>& vertices, std::vector<std::uint32_t>& indices, std::uint32_t color,
-	const G3D::Vector3& a, const G3D::Vector3& b
+	std::vector<Graphics::Vertex>& vertices,
+	std::vector<std::uint32_t>& indices,
+	std::uint32_t color,
+	const G3D::Vector3& a,
+	const G3D::Vector3& b
 )
 {
 	std::uint32_t base = static_cast<std::uint32_t>(vertices.size());
@@ -130,7 +137,9 @@ void addSphereWire(std::vector<Graphics::Vertex>& vertices, std::vector<std::uin
 			float theta0 = static_cast<float>(s) / segments * G3D::twoPi();
 			float theta1 = static_cast<float>(s + 1) / segments * G3D::twoPi();
 			addWireSegment(
-				vertices, indices, color,
+				vertices,
+				indices,
+				color,
 				G3D::Vector3(std::sin(phi) * std::cos(theta0), std::cos(phi), std::sin(phi) * std::sin(theta0)),
 				G3D::Vector3(std::sin(phi) * std::cos(theta1), std::cos(phi), std::sin(phi) * std::sin(theta1))
 			);
@@ -142,7 +151,9 @@ void addSphereWire(std::vector<Graphics::Vertex>& vertices, std::vector<std::uin
 			float phi0 = static_cast<float>(ring) / rings * G3D::pi();
 			float phi1 = static_cast<float>(ring + 1) / rings * G3D::pi();
 			addWireSegment(
-				vertices, indices, color,
+				vertices,
+				indices,
+				color,
 				G3D::Vector3(std::sin(phi0) * std::cos(theta), std::cos(phi0), std::sin(phi0) * std::sin(theta)),
 				G3D::Vector3(std::sin(phi1) * std::cos(theta), std::cos(phi1), std::sin(phi1) * std::sin(theta))
 			);
@@ -174,9 +185,16 @@ public:
 	bool load(const std::string& filename, Graphics::Renderer* renderer);
 	G3D::Vector2 bounds(const std::string& text, double size, Adorn::Spacing spacing) const;
 	G3D::Vector2 draw(
-		Graphics::Renderer* renderer, int screenHeight, const std::string& text, const G3D::Vector2& position,
-		double size, const G3D::Color4& color, const G3D::Color4& outline, Adorn::XAlign xAlign,
-		Adorn::YAlign yAlign, Adorn::Spacing spacing
+		Graphics::Renderer* renderer,
+		int screenHeight,
+		const std::string& text,
+		const G3D::Vector2& position,
+		double size,
+		const G3D::Color4& color,
+		const G3D::Color4& outline,
+		Adorn::XAlign xAlign,
+		Adorn::YAlign yAlign,
+		Adorn::Spacing spacing
 	) const;
 
 private:
@@ -248,8 +266,15 @@ G3D::Vector2 AdornGL::Font::bounds(const std::string& text, double size, Adorn::
 }
 
 G3D::Vector2 AdornGL::Font::draw(
-	Graphics::Renderer* renderer, int screenHeight, const std::string& text, const G3D::Vector2& position,
-	double size, const G3D::Color4& color, const G3D::Color4& outline, Adorn::XAlign xAlign, Adorn::YAlign yAlign,
+	Graphics::Renderer* renderer,
+	int screenHeight,
+	const std::string& text,
+	const G3D::Vector2& position,
+	double size,
+	const G3D::Color4& color,
+	const G3D::Color4& outline,
+	Adorn::XAlign xAlign,
+	Adorn::YAlign yAlign,
 	Adorn::Spacing spacing
 ) const
 {
@@ -299,7 +324,9 @@ G3D::Vector2 AdornGL::Font::draw(
 		if (c != ' ') {
 			int row = c >> 4;
 			int col = c & 0xf;
-			float offset = spacing == Adorn::PROPORTIONAL_SPACING ? (m_charWidth - m_subWidth[static_cast<int>(c)]) * scaleX * 0.5f : 0.0f;
+			float offset = spacing == Adorn::PROPORTIONAL_SPACING
+							   ? (m_charWidth - m_subWidth[static_cast<int>(c)]) * scaleX * 0.5f
+							   : 0.0f;
 			float left = x - offset;
 			float x0 = left;
 			float x1 = left + width;
@@ -319,7 +346,15 @@ G3D::Vector2 AdornGL::Font::draw(
 				for (int dy = -1; dy <= 1; dy += 2) {
 					for (int dx = -1; dx <= 1; dx += 2) {
 						renderer->drawGlyph(
-							m_texture, x0 + dx, screenTop + dy, x1 - x0, screenBottom - screenTop, u0, v0, u1, v1,
+							m_texture,
+							x0 + dx,
+							screenTop + dy,
+							x1 - x0,
+							screenBottom - screenTop,
+							u0,
+							v0,
+							u1,
+							v1,
 							toColor(outline)
 						);
 					}
@@ -419,9 +454,10 @@ void AdornGL::line2d(const G3D::Vector2& from, const G3D::Vector2& to, const G3D
 	float minorDelta = horizontal ? dy : dx;
 
 	if (minorDelta == 0.0f) {
-		Graphics::Rect rect = horizontal
-			? Graphics::Rect::xyxy(std::min(from.x, to.x), from.y, std::max(from.x, to.x) + 1.0f, from.y + 1.0f)
-			: Graphics::Rect::xyxy(from.x, std::min(from.y, to.y), from.x + 1.0f, std::max(from.y, to.y) + 1.0f);
+		Graphics::Rect rect =
+			horizontal
+				? Graphics::Rect::xyxy(std::min(from.x, to.x), from.y, std::max(from.x, to.x) + 1.0f, from.y + 1.0f)
+				: Graphics::Rect::xyxy(from.x, std::min(from.y, to.y), from.x + 1.0f, std::max(from.y, to.y) + 1.0f);
 		m_renderer->drawRect(rect, graphicsColor, Graphics::BlendMode::Alpha);
 		return;
 	}
@@ -434,9 +470,10 @@ void AdornGL::line2d(const G3D::Vector2& from, const G3D::Vector2& to, const G3D
 		float a1 = majorFrom + majorDelta * t1;
 		float b0 = minorFrom + minorDelta * t0;
 		float b1 = minorFrom + minorDelta * t1;
-		Graphics::Rect rect = horizontal
-			? Graphics::Rect::xyxy(std::min(a0, a1), std::min(b0, b1), std::max(a0, a1), std::max(b0, b1) + 1.0f)
-			: Graphics::Rect::xyxy(std::min(b0, b1), std::min(a0, a1), std::max(b0, b1) + 1.0f, std::max(a0, a1));
+		Graphics::Rect rect =
+			horizontal
+				? Graphics::Rect::xyxy(std::min(a0, a1), std::min(b0, b1), std::max(a0, a1), std::max(b0, b1) + 1.0f)
+				: Graphics::Rect::xyxy(std::min(b0, b1), std::min(a0, a1), std::max(b0, b1) + 1.0f, std::max(a0, a1));
 		m_renderer->drawRect(rect, graphicsColor, Graphics::BlendMode::Alpha);
 	}
 }
@@ -448,19 +485,19 @@ void AdornGL::outlineRect2d(const G3D::Rect2D& rect, float thickness, const G3D:
 	thickness = 1.0f;
 	Graphics::Color4 graphicsColor = toColor(color);
 	m_renderer->drawRect(
-		Graphics::Rect::xywh(rect.x0(), rect.y0(), rect.width(), thickness), graphicsColor,
+		Graphics::Rect::xywh(rect.x0(), rect.y0(), rect.width(), thickness), graphicsColor, Graphics::BlendMode::Alpha
+	);
+	m_renderer->drawRect(
+		Graphics::Rect::xywh(rect.x0(), rect.y1() - thickness, rect.width(), thickness),
+		graphicsColor,
 		Graphics::BlendMode::Alpha
 	);
 	m_renderer->drawRect(
-		Graphics::Rect::xywh(rect.x0(), rect.y1() - thickness, rect.width(), thickness), graphicsColor,
-		Graphics::BlendMode::Alpha
+		Graphics::Rect::xywh(rect.x0(), rect.y0(), thickness, rect.height()), graphicsColor, Graphics::BlendMode::Alpha
 	);
 	m_renderer->drawRect(
-		Graphics::Rect::xywh(rect.x0(), rect.y0(), thickness, rect.height()), graphicsColor,
-		Graphics::BlendMode::Alpha
-	);
-	m_renderer->drawRect(
-		Graphics::Rect::xywh(rect.x1() - thickness, rect.y0(), thickness, rect.height()), graphicsColor,
+		Graphics::Rect::xywh(rect.x1() - thickness, rect.y0(), thickness, rect.height()),
+		graphicsColor,
 		Graphics::BlendMode::Alpha
 	);
 }
@@ -470,7 +507,10 @@ void AdornGL::rect2d(const G3D::Rect2D& rect, const G3D::Color4& color) const
 	Graphics::Rect destination = Graphics::Rect::xyxy(rect.x0(), rect.y0(), rect.x1(), rect.y1());
 	if (m_texture) {
 		m_renderer->drawSprite(
-			m_texture, destination, Graphics::Rect::xyxy(0.0f, 0.0f, 1.0f, 1.0f), toColor(color),
+			m_texture,
+			destination,
+			Graphics::Rect::xyxy(0.0f, 0.0f, 1.0f, 1.0f),
+			toColor(color),
 			Graphics::BlendMode::Alpha
 		);
 	}
@@ -488,8 +528,14 @@ G3D::Vector2 AdornGL::get2DStringBounds(const std::string& s, double size, Spaci
 }
 
 G3D::Vector2 AdornGL::drawFont2D(
-	const std::string& s, const G3D::Vector2& position, double size, const G3D::Color4& color,
-	const G3D::Color4& outline, XAlign xAlign, YAlign yAlign, Spacing spacing
+	const std::string& s,
+	const G3D::Vector2& position,
+	double size,
+	const G3D::Color4& color,
+	const G3D::Color4& outline,
+	XAlign xAlign,
+	YAlign yAlign,
+	Spacing spacing
 ) const
 {
 	if (!m_font) {
@@ -641,13 +687,16 @@ void AdornGL::box(const G3D::AABox& box, const G3D::Color4& solid, const G3D::Co
 		std::vector<Graphics::Vertex> vertices;
 		std::vector<std::uint32_t> indices;
 		const G3D::Vector3 corners[8] = {
-			box.low(), G3D::Vector3(box.high().x, box.low().y, box.low().z),
-			G3D::Vector3(box.high().x, box.high().y, box.low().z), G3D::Vector3(box.low().x, box.high().y, box.low().z),
-			G3D::Vector3(box.low().x, box.low().y, box.high().z), G3D::Vector3(box.high().x, box.low().y, box.high().z),
-			box.high(), G3D::Vector3(box.low().x, box.high().y, box.high().z),
+			box.low(),
+			G3D::Vector3(box.high().x, box.low().y, box.low().z),
+			G3D::Vector3(box.high().x, box.high().y, box.low().z),
+			G3D::Vector3(box.low().x, box.high().y, box.low().z),
+			G3D::Vector3(box.low().x, box.low().y, box.high().z),
+			G3D::Vector3(box.high().x, box.low().y, box.high().z),
+			box.high(),
+			G3D::Vector3(box.low().x, box.high().y, box.high().z),
 		};
-		const std::uint32_t edges[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6,
-										 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
+		const std::uint32_t edges[24] = {0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7};
 		std::uint32_t color = Graphics::packColor(toColor(wire));
 		for (const G3D::Vector3& corner : corners) {
 			Graphics::Vertex vertex = makeVertex(corner.x, corner.y, corner.z, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
@@ -662,7 +711,7 @@ void AdornGL::box(const G3D::AABox& box, const G3D::Color4& solid, const G3D::Co
 void AdornGL::sphere(const G3D::Sphere& sphere, const G3D::Color4& solid, const G3D::Color4& wire)
 {
 	Graphics::Mat4 transform = toMat4(m_objectToWorld) *
-		localTransform(sphere.center, G3D::Vector3(sphere.radius, sphere.radius, sphere.radius));
+							   localTransform(sphere.center, G3D::Vector3(sphere.radius, sphere.radius, sphere.radius));
 	m_renderer->drawMesh(shapeSphere(), adornMaterial(solid, Graphics::BlendMode::Alpha), transform);
 
 	if (wire.a > 0.0f) {
@@ -676,7 +725,7 @@ void AdornGL::sphere(const G3D::Sphere& sphere, const G3D::Color4& solid, const 
 void AdornGL::explosion(const G3D::Sphere& sphere, const G3D::Color4& solid, const G3D::Color4& wire)
 {
 	Graphics::Mat4 transform = toMat4(m_objectToWorld) *
-		localTransform(sphere.center, G3D::Vector3(sphere.radius, sphere.radius, sphere.radius));
+							   localTransform(sphere.center, G3D::Vector3(sphere.radius, sphere.radius, sphere.radius));
 	m_renderer->drawMesh(shapeSphere(), adornMaterial(solid, Graphics::BlendMode::Additive), transform);
 
 	if (wire.a > 0.0f) {
@@ -689,8 +738,8 @@ void AdornGL::explosion(const G3D::Sphere& sphere, const G3D::Color4& solid, con
 
 void AdornGL::cylinderAlongX(float radius, float length, const G3D::Color4& solid, const G3D::Color4& wire)
 {
-	Graphics::Mat4 transform = toMat4(m_objectToWorld) *
-		localTransform(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(length, radius, radius));
+	Graphics::Mat4 transform =
+		toMat4(m_objectToWorld) * localTransform(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(length, radius, radius));
 	m_renderer->drawMesh(shapeCylinder(), adornMaterial(solid, Graphics::BlendMode::Alpha), transform);
 
 	if (wire.a > 0.0f) {
@@ -723,8 +772,7 @@ void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 	std::vector<Graphics::Vertex> vertices;
 	std::vector<std::uint32_t> indices;
 	auto addVertex = [&](const G3D::Vector3& position, const G3D::Vector3& normal) {
-		vertices.push_back(
-			makeVertex(position.x, position.y, position.z, normal.x, normal.y, normal.z, 0.0f, 0.0f));
+		vertices.push_back(makeVertex(position.x, position.y, position.z, normal.x, normal.y, normal.z, 0.0f, 0.0f));
 		return static_cast<std::uint32_t>(vertices.size() - 1);
 	};
 	auto ringPoint = [&](const G3D::Vector3& center, float radius, float angle, G3D::Vector3& normal) {
@@ -756,7 +804,10 @@ void AdornGL::ray(const G3D::Ray& ray, const G3D::Color4& color, float scale)
 
 	const Graphics::Color4 graphicsColor = toColor(color);
 	m_renderer->drawTriangles(
-		vertices, indices, toMat4(m_objectToWorld), graphicsColor,
+		vertices,
+		indices,
+		toMat4(m_objectToWorld),
+		graphicsColor,
 		graphicsColor.a >= 1.0f ? Graphics::BlendMode::None : Graphics::BlendMode::Alpha
 	);
 }
@@ -780,13 +831,22 @@ void AdornGL::lineSegment(const G3D::LineSegment& segment, const G3D::Color4& co
 
 void AdornGL::axes(const G3D::Color4& x, const G3D::Color4& y, const G3D::Color4& z, float scale)
 {
-	lineSegment(G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(scale, 0.0f, 0.0f)), x, 1.0f);
-	lineSegment(G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(0.0f, scale, 0.0f)), y, 1.0f);
-	lineSegment(G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(0.0f, 0.0f, scale)), z, 1.0f);
+	lineSegment(
+		G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(scale, 0.0f, 0.0f)), x, 1.0f
+	);
+	lineSegment(
+		G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(0.0f, scale, 0.0f)), y, 1.0f
+	);
+	lineSegment(
+		G3D::LineSegment::fromTwoPoints(G3D::Vector3(0.0f, 0.0f, 0.0f), G3D::Vector3(0.0f, 0.0f, scale)), z, 1.0f
+	);
 }
 
 void AdornGL::quad(
-	const G3D::Vector3& v0, const G3D::Vector3& v1, const G3D::Vector3& v2, const G3D::Vector3& v3,
+	const G3D::Vector3& v0,
+	const G3D::Vector3& v1,
+	const G3D::Vector3& v2,
+	const G3D::Vector3& v3,
 	const G3D::Color4& color
 )
 {

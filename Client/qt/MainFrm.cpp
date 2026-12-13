@@ -987,8 +987,9 @@ bool CMainFrame::loadLayout()
 			}
 		}
 	}
-	else if (ImportedLayout original;
-			 importLayout(QFileInfo(m_layoutFile).dir().filePath("IDESettings.xml"), original)) {
+	else if (
+		ImportedLayout original; importLayout(QFileInfo(m_layoutFile).dir().filePath("IDESettings.xml"), original)
+	) {
 		for (auto& [id, position] : original.barPositions) {
 			if (auto toolBar = m_toolBarsById.find(id); toolBar != m_toolBarsById.end()) {
 				toolBar->second->setProperty("dockPosition", position.x());
