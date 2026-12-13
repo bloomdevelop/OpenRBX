@@ -34,6 +34,8 @@ public:
 	MeshRef createMesh(const MeshData& data) override;
 	TextureRef createTexture(const TextureDesc& desc) override;
 	TextureRef createTextureCube(const TextureDesc faces[6]) override;
+	void releaseMesh(const MeshRef& mesh) override;
+	void releaseTexture(const TextureRef& texture) override;
 	TextureRef loadTexture(const std::string& filename, bool repeat, bool mipmaps) override;
 
 	void drawMesh(

@@ -11,6 +11,8 @@ layout(set = 0, binding = 0) uniform Scene
     vec4 ambientBottom;
     vec4 params;
     vec4 celestialParams;
+    mat4 localShadowVP[4];
+    vec4 localShadowMeta[4];
 } scene;
 
 layout(location = 0) in vec3 inPosition;

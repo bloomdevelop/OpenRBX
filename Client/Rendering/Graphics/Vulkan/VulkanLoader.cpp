@@ -69,7 +69,8 @@ bool API::loadGlobal()
 #ifdef _WIN32
 		formatError("Vulkan loader unavailable", "vulkan-1.dll could not be loaded");
 #else
-		formatError("Vulkan loader unavailable", dlerror() ? dlerror() : "libvulkan.so.1 not found");
+		const char* loadError = dlerror();
+		formatError("Vulkan loader unavailable", loadError ? loadError : "libvulkan.so.1 not found");
 #endif
 		return false;
 	}
