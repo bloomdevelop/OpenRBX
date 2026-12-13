@@ -34,10 +34,12 @@ std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(
 	const std::shared_ptr<RBX::Graphics::Renderer>& renderer
 )
 {
-	if (m_glTexture || !renderer) {
+	if (!renderer) {
 		return m_glTexture;
 	}
-	m_glRenderer = renderer;
+	if (prepareGLTexture(renderer)) {
+		return m_glTexture;
+	}
 
 	try {
 		unsigned int maxColors = std::min(numStrips, static_cast<unsigned int>(BrickColor::colorPalette().size()));
