@@ -62,6 +62,7 @@ protected:
 	PartChunk(float polygonOffset, const std::shared_ptr<PartInstance>& partInstance, View* view);
 
 	void invalidateMaterial();
+	void rebindToPart(std::shared_ptr<PartInstance> newPart);
 	void invalidateMesh();
 
 	virtual void onPropertyChanged(const Reflection::PropertyDescriptor* descriptor);

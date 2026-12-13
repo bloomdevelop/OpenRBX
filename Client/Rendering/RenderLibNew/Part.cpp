@@ -143,6 +143,33 @@ void PartChunk::onAncestorChanged(std::shared_ptr<Instance> ancestor)
 	}
 }
 
+void PartChunk::rebindToPart(std::shared_ptr<PartInstance> newPart)
+{
+	if (!newPart || newPart.get() == partInstance.get()) {
+		return;
+	}
+	partInstance = newPart;
+	specialShape = nullptr;
+	shapePropertyChangedConnection.disconnect();
+	childAddedConnection = Instance::event_childAdded.connect(
+		partInstance.get(), [this](const std::shared_ptr<Instance>& child) { onChildAdded(child); }, 10
+	);
+	childRemovedConnection = Instance::event_childRemoved.connect(
+		partInstance.get(), [this](const std::shared_ptr<Instance>& child) { onChildRemoved(child); }, 10
+	);
+	ancestorChangedConnection = Instance::event_ancestryChanged.connect(
+		partInstance.get(), [this](const std::shared_ptr<Instance>& ancestor) { onAncestorChanged(ancestor); }, 10
+	);
+	propertyChangedConnection = Instance::event_propertyChanged.connect(
+		partInstance.get(),
+		[this](const Reflection::PropertyDescriptor* descriptor) { onPropertyChanged(descriptor); },
+		10
+	);
+	partInstance->visitChildren([this](const std::shared_ptr<Instance>& child) { onChildAdded(child); });
+	invalidateMesh();
+	invalidateMaterial();
+}
+
 void Decal::onDecalAncestorChanged(std::shared_ptr<Instance> ancestor)
 {
 	Workspace* workspace = Workspace::findWorkspace(decal.get());
@@ -151,6 +178,10 @@ void Decal::onDecalAncestorChanged(std::shared_ptr<Instance> ancestor)
 	if (workspace == nullptr ||
 		(workspace != (parent = decal->getParent()) && (parent == nullptr || !parent->isDescendentOf(workspace)))) {
 		view->sceneManager->removeModel(this);
+		return;
+	}
+	if (auto* newParent = dynamic_cast<PartInstance*>(parent)) {
+		rebindToPart(shared_from(newParent));
 	}
 }
 
@@ -162,6 +193,10 @@ void Texture::onTextureAncestorChanged(std::shared_ptr<Instance> ancestor)
 	if (workspace == nullptr ||
 		(workspace != (parent = texture->getParent()) && (parent == nullptr || !parent->isDescendentOf(workspace)))) {
 		view->sceneManager->removeModel(this);
+		return;
+	}
+	if (auto* newParent = dynamic_cast<PartInstance*>(parent)) {
+		rebindToPart(shared_from(newParent));
 	}
 }
 
@@ -196,7 +231,10 @@ void PartChunk::onPropertyChanged(const Reflection::PropertyDescriptor* descript
 		invalidateMaterial();
 	}
 	else if (descriptor == &PartInstance::prop_shapeXml) {
+		// Shape determines mega-texture use and geometry; material must be
+		// rebuilt too, not just the mesh (cf. prop_Size above).
 		invalidateMesh();
+		invalidateMaterial();
 	}
 	else if (Surfaces::isSurfaceDescriptor(*descriptor)) {
 		invalidateMesh();
@@ -334,6 +372,7 @@ void PartChunk::onChildRemoved(std::shared_ptr<Instance> child)
 		shapePropertyChangedConnection.disconnect();
 		specialShape = nullptr;
 		invalidateMesh();
+		invalidateMaterial();
 	}
 }
 

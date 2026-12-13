@@ -38,6 +38,11 @@ public:
 		G3D::Array<IndexType> indexArray;
 		G3D::RenderDevice::Primitive primitive;
 		std::shared_ptr<RBX::Graphics::Mesh> m_glMesh;
+		// Renderer that created m_glMesh; a different renderer must not
+		// reuse buffers belonging to another context/device. Shared: meshes
+		// live in the DataModel and can outlive the renderer's window;
+		// ~Level releases through it.
+		std::shared_ptr<RBX::Graphics::Renderer> m_glMeshRenderer;
 		bool m_glMeshDirty;
 
 		Level();
@@ -46,7 +51,7 @@ public:
 
 		~Level() override;
 
-		std::shared_ptr<RBX::Graphics::Mesh> getGLMesh(RBX::Graphics::Renderer* renderer);
+		std::shared_ptr<RBX::Graphics::Mesh> getGLMesh(const std::shared_ptr<RBX::Graphics::Renderer>& renderer);
 	};
 
 	using LevelRef = G3D::ReferenceCountedPointer<Level>;

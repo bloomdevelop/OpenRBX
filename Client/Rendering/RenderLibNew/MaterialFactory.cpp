@@ -25,15 +25,17 @@ private:
 public:
 	static const unsigned int numStrips = 32;
 
-	virtual std::shared_ptr<RBX::Graphics::Texture> resolveGL(RBX::Graphics::Renderer* renderer) override;
+	virtual std::shared_ptr<RBX::Graphics::Texture> resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer) override;
 };
 
-std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(RBX::Graphics::Renderer* renderer)
+std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer)
 {
 	if (m_glTexture || !renderer) {
 		return m_glTexture;
 	}
+	m_glRenderer = renderer;
 
+	try {
 	unsigned int maxColors = std::min(numStrips, static_cast<unsigned int>(BrickColor::colorPalette().size()));
 	G3D::GImage image(filename, G3D::GImage::AUTODETECT);
 	G3D::GImage strip(image.width * numStrips, image.height, 3);
@@ -65,6 +67,12 @@ std::shared_ptr<RBX::Graphics::Texture> MegaTextureProxy::resolveGL(RBX::Graphic
 	m_glTexture = renderer->createTexture(desc);
 	loaded = true;
 	return m_glTexture;
+	}
+	catch (...) {
+		// GImage::Error (corrupt/missing surfaces strip) must not escape.
+		loaded = true;
+		return nullptr;
+	}
 }
 
 G3D::ReferenceCountedPointer<RenderNew::TextureProxy> MaterialFactory::getSurfacesTexture(G3D::Color3 tint)

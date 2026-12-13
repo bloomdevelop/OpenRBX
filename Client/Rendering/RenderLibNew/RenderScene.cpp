@@ -95,7 +95,7 @@ void RenderScene::setThrottle(float t, float m, bool s, float c)
 		shadows = s;
 
 		lighting = effectSettings.update(
-			shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters
+			shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters, activeRenderer
 		);
 	}
 }
@@ -109,7 +109,7 @@ void RenderScene::setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>&
 {
 	desiredLighting = L;
 	lighting = effectSettings.update(
-		shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters
+		shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters, activeRenderer
 	);
 }
 
@@ -146,11 +146,13 @@ RenderScene::RenderScene()
 	desiredLighting = lighting = G3D::Lighting::create();
 }
 
-void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera& camera)
+void RenderScene::renderGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer, const G3D::GCamera& camera)
 {
 	if (!renderer) {
 		return;
 	}
+	// Transient borrow for EffectSettings::update during this call only.
+	activeRenderer = renderer.get();
 
 	G3D::CoordinateFrame cameraFrame = camera.getCoordinateFrame();
 	const G3D::Matrix3& rotation = cameraFrame.rotation;
@@ -253,7 +255,7 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 	light.moonBrightness = std::max(0.0f, std::min(1.0f - skyParametersRef.skyAmbient.g + 0.1f, 1.0f));
 	// Stars only once the sun is below the horizon (civil twilight); the
 	// moon test alone left them drawn in full daylight for some phases.
-	light.starsVisible = moonPosition.y > -0.3f && sunPosition.y < -0.06f;
+	light.starsVisible = celestialBodiesShown && moonPosition.y > -0.3f && sunPosition.y < -0.06f;
 	light.sunAngularSize = glSunAngularSize;
 
 	renderer->setPostEffects(effectSettings.applyToneMap(), effectSettings.applyDepthBlur());
@@ -309,7 +311,7 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 			// Off-screen casters still cast shadows into the view, including
 			// translucent ones whose tinted shadow can reach the viewport.
 			const float transparency = materialLevel->transparent();
-			if (chunk->castsShadows()) {
+			if (chunk->castsShadows() && transparency < 1.0f) {
 				RBX::Graphics::Material shadowMaterial;
 				shadowMaterial.castShadows = true;
 				if (transparency > 0.0f) {
@@ -323,6 +325,10 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 		RBX::Graphics::Material graphicsMaterial;
 		if (!materialLevel->mBaseTexture.isNull()) {
 			graphicsMaterial.texture = materialLevel->mBaseTexture->resolveGL(renderer);
+			if (!graphicsMaterial.texture) {
+				// Failed resolution must not paint an opaque white quad.
+				continue;
+			}
 		}
 		const G3D::Color3& color = materialLevel->color();
 		const float transparency = materialLevel->transparent();
@@ -361,6 +367,24 @@ void RenderScene::renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera
 			transparentDraws.push_back({glMesh, graphicsMaterial, transform, RBX::Graphics::dot(toCenter, toCenter)});
 		}
 		else {
+			if (graphicsMaterial.blend == RBX::Graphics::BlendMode::Alpha && textureHasAlpha) {
+				// Alpha-blended decal/texture quad on a possibly translucent
+				// parent: both sort by transform origin, and this draw is
+				// submitted before the deferred transparent parent, so an
+				// exact tie lets the parent blend over its own decal. Nudge
+				// the origin toward the camera (invisible at this scale) so
+				// the decal sorts strictly nearer and draws after the parent.
+				const RBX::Graphics::Vec3 origin(transform.m[12], transform.m[13], transform.m[14]);
+				const RBX::Graphics::Vec3 toCamera = cameraPosition - origin;
+				const float distance = toCamera.length();
+				if (distance > 1e-4f) {
+					const float epsilon = std::max(0.01f, distance * 1e-4f);
+					const RBX::Graphics::Vec3 offset = toCamera * (epsilon / distance);
+					transform.m[12] += offset.x;
+					transform.m[13] += offset.y;
+					transform.m[14] += offset.z;
+				}
+			}
 			renderer->drawMesh(glMesh, graphicsMaterial, transform);
 		}
 	}

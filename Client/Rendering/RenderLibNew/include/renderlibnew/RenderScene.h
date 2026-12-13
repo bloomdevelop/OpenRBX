@@ -59,6 +59,8 @@ private:
 	G3D::VAR shadowVAR;
 	G3D::ReferenceCountedPointer<G3D::VARArea> shadowVARArea;
 	EffectSettings effectSettings;
+	RBX::Graphics::Renderer* activeRenderer = nullptr;
+	bool celestialBodiesShown = true;
 	G3D::ReferenceCountedPointer<G3D::Lighting> desiredLighting;
 	G3D::ReferenceCountedPointer<G3D::Lighting> lighting;
 	float shadingQuality;
@@ -94,6 +96,8 @@ public:
 	void setSunAngularSize(float degrees) { glSunAngularSize = degrees; }
 	void setLocalLights(std::vector<RBX::Graphics::LocalLight> lights) { localLights = std::move(lights); }
 	void setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>& L);
+	void setCelestialBodiesShown(bool shown) { celestialBodiesShown = shown; }
+
 	void presetLighting(
 		G3D::ReferenceCountedPointer<G3D::Sky> sky,
 		G3D::LightingParameters skyParameters,
@@ -104,7 +108,7 @@ public:
 	float getShadingQuality() const { return shadingQuality; }
 	float getMeshDetail() const { return meshDetail; }
 
-	void renderGL(RBX::Graphics::Renderer* renderer, const G3D::GCamera& camera);
+	void renderGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer, const G3D::GCamera& camera);
 };
 
 class SceneManager

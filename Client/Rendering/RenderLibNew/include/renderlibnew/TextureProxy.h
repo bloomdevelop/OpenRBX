@@ -30,6 +30,11 @@ protected:
 	TextureProxyRef shadeTexture;
 	G3D::Color3 shadeColor;
 	std::shared_ptr<RBX::Graphics::Texture> m_glTexture;
+	// Shared: a proxy can outlive the window/view that created its texture
+	// (e.g. GUI images in the DataModel die after the renderer window), and
+	// ~TextureProxy releases the GPU texture through this renderer.
+	std::shared_ptr<RBX::Graphics::Renderer> m_glRenderer;
+	bool m_repeat = true;
 
 	TextureProxy(TextureProxyRef root) : loaded(false), root(root) { filename = ""; }
 
@@ -41,13 +46,14 @@ public:
 		this->filename = filename;
 	}
 
-	~TextureProxy() override = default;
+	~TextureProxy() override;
 
 	TextureProxyRef shade(const G3D::Color3& baseColor, const TextureProxyRef& baseTex);
 
 	TextureProxyRef alphaOnlyVersion();
 
-	std::shared_ptr<RBX::Graphics::Texture> resolveGL(RBX::Graphics::Renderer* renderer) override;
+	std::shared_ptr<RBX::Graphics::Texture> resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer) override;
+	void setRepeat(bool repeat) { m_repeat = repeat; }
 	std::shared_ptr<RBX::Graphics::Texture> getGLIfResolved() const { return m_glTexture; }
 
 	static void shadePixel(const G3D::Color3uint8& base, G3D::Color3uint8& lighting);
