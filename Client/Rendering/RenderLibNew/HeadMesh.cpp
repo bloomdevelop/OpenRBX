@@ -79,10 +79,14 @@ inline void CylinderTransform::operator()(
 )
 {
 	const float yaw = vertex.x * 0.785398185f / radius.x;
-	const float pitch = (ivertex.y - halfVertexCount + 1) * 1.57079637f / (halfVertexCount - 1);
+	// Pitch must follow the continuous v coordinate: ivertex.y is per-strip
+	// (QuadVolume restarts it for every texture strip), which made the
+	// pitch jump backwards at strip boundaries and dropped rows.
+	const float pitch = radius.y > 1e-6f ? vertex.y * 1.57079637f / radius.y : 0.0f;
 
 	vertex.x = (radius.x - bevel * (1.0 - cos(pitch))) * sin(yaw);
-	if (ivertex.y >= halfVertexCount) {
+	const bool upperHemisphere = vertex.y >= 0.0f;
+	if (upperHemisphere) {
 		vertex.y = radius.y - (1.0 - sin(pitch)) * bevel;
 	}
 	else {
@@ -97,7 +101,7 @@ inline void CylinderTransform::operator()(
 	const float bevelLength = bevel * 1.57079637f;
 	const float squish = bevelLength / (radius.y + bevelLength - bevel);
 
-	tex.y = ivertex.y >= halfVertexCount
+	tex.y = upperHemisphere
 				? tex.y * squish
 				: 2 * radius.y - (1.0 - (float) ((tex.y - radius.y) / radius.y)) * squish * radius.y;
 }
@@ -165,7 +169,7 @@ inline void HeadBuilder::buildBack(Purpose purpose)
 
 HeadMesh::HeadMesh(const G3D::Vector3& partSize, RenderSurfaceTypes surfaceTypes)
 {
-	const float bevel = std::min(partSize.x, partSize.z) * 0.25f;
+	const float bevel = std::min(std::min(partSize.x, partSize.z) * 0.25f, partSize.y * 0.5f);
 
 	levels.append(new RenderNew::Mesh::Level(G3D::RenderDevice::QUADS));
 	{
@@ -177,7 +181,7 @@ HeadMesh::HeadMesh(const G3D::Vector3& partSize, RenderSurfaceTypes surfaceTypes
 
 HeadMesh::HeadMesh(const G3D::Vector3& size, NormalId decalFace)
 {
-	const float bevel = std::min(size.x, size.z) * 0.25f;
+	const float bevel = std::min(std::min(size.x, size.z) * 0.25f, size.y * 0.5f);
 
 	RenderNew::Mesh::Level* level = new RenderNew::Mesh::Level(G3D::RenderDevice::QUADS);
 
@@ -190,7 +194,7 @@ HeadMesh::HeadMesh(const G3D::Vector3& size, NormalId decalFace)
 
 HeadMesh::HeadMesh(const G3D::Vector3& size, NormalId textureFace, const G3D::Vector2& studsPerTile)
 {
-	const float bevel = std::min(size.x, size.z) * 0.25f;
+	const float bevel = std::min(std::min(size.x, size.z) * 0.25f, size.y * 0.5f);
 
 	RenderNew::Mesh::Level* level = new RenderNew::Mesh::Level(G3D::RenderDevice::QUADS);
 
@@ -198,7 +202,8 @@ HeadMesh::HeadMesh(const G3D::Vector3& size, NormalId textureFace, const G3D::Ve
 
 	HeadBuilder builder(level, size, RenderSurfaceTypes(), 9, bevel);
 
-	builder.textureScale = mapToUvw_Legacy(size, textureFace).xy() * 2.0 / studsPerTile;
+	const G3D::Vector3 builderSize(std::min(size.x, size.z), size.y, std::min(size.x, size.z));
+	builder.textureScale = mapToUvw_Legacy(builderSize, textureFace).xy() * 2.0 / studsPerTile;
 
 	builder.buildFace(textureFace, LevelBuilder::Decal);
 }

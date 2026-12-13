@@ -36,7 +36,9 @@ void Clusterer::Cluster::computeCentroid()
 		c += (*it)->cframe().translation;
 	}
 
-	centroid = c / (float) samples.size();
+	if (!samples.empty()) {
+		centroid = c / (float) samples.size();
+	}
 }
 
 unsigned int Clusterer::moveSample(Sample* sample, Cluster* cluster)

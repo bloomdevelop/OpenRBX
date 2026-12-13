@@ -92,8 +92,10 @@ static void CylinderTransform(
 )
 {
 	G3D::Vector2 v = unitVector(vertex.yz());
-	vertex.y = v.x * radius.x;
-	vertex.z = v.y * radius.y;
+	// vertex.y is the v (circumferential) coordinate and vertex.z the w
+	// (face-normal) coordinate; scale by their own radii, not the u radius.
+	vertex.y = v.x * radius.y;
+	vertex.z = v.y * radius.z;
 	normal = G3D::Vector3(0, v.x, v.y);
 }
 
@@ -104,12 +106,12 @@ inline void CylinderBuilder::buildRight(Purpose purpose)
 
 inline void CylinderBuilder::buildTop(Purpose purpose)
 {
-	buildFace<RBX::NORM_Y>(CylinderTransform, elements, 1, purpose);
+	buildFace<RBX::NORM_Y>(CylinderTransform, 1, elements, purpose);
 }
 
 inline void CylinderBuilder::buildBack(Purpose purpose)
 {
-	buildFace<RBX::NORM_Z>(CylinderTransform, elements, 1, purpose);
+	buildFace<RBX::NORM_Z>(CylinderTransform, 1, elements, purpose);
 }
 
 inline void CylinderBuilder::buildLeft(Purpose purpose)
@@ -119,12 +121,12 @@ inline void CylinderBuilder::buildLeft(Purpose purpose)
 
 inline void CylinderBuilder::buildBottom(Purpose purpose)
 {
-	buildFace<RBX::NORM_Y_NEG>(CylinderTransform, elements, 1, purpose);
+	buildFace<RBX::NORM_Y_NEG>(CylinderTransform, 1, elements, purpose);
 }
 
 inline void CylinderBuilder::buildFront(Purpose purpose)
 {
-	buildFace<RBX::NORM_Z_NEG>(CylinderTransform, elements, 1, purpose);
+	buildFace<RBX::NORM_Z_NEG>(CylinderTransform, 1, elements, purpose);
 }
 
 CylinderAlongXMesh::CylinderAlongXMesh(const G3D::Vector3& size, RenderSurfaceTypes surfaceTypes)

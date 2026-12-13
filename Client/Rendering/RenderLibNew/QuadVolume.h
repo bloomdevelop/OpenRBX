@@ -90,12 +90,20 @@ protected:
 		bool vertical = purpose == Surface && localRadius.y > localRadius.x;
 		int stripIndex = vertical ? 0 : 1;
 
-		int strips =
-			(purpose == Surface && surfaceType != FLAT) ? G3D::iRound(ceil(localRadius[stripIndex] * 0.5f)) : 1;
+		int strips = (purpose == Surface && surfaceType != FLAT)
+						 ? std::max(1, G3D::iRound(ceil(localRadius[stripIndex] * 0.5f)))
+						 : 1;
+
+		// Cells along the strip axis: at least one per texture strip, and at
+		// least the builder's element count on that axis. The per-strip
+		// counts below distribute this total exactly (no truncation), so
+		// the subdivision along the strip axis is elements[stripIndex]
+		// whenever that exceeds the strip count.
+		const int stripAxisCells = std::max(strips, std::max(1, (int)elements[stripIndex]));
 
 		G3D::Vector2int16 stripElements;
-		stripElements[stripIndex] = std::max<G3D::int16>(1, elements[1 - stripIndex] / strips);
-		stripElements[1 - stripIndex] = elements[1 - stripIndex];
+		stripElements[stripIndex] = std::max<G3D::int16>(1, (G3D::int16)(stripAxisCells / strips));
+		stripElements[1 - stripIndex] = std::max<G3D::int16>(1, elements[1 - stripIndex]);
 
 		const float faceZ = localRadius.z;
 
@@ -146,6 +154,9 @@ protected:
 				maxCorner[stripIndex] = minCorner[stripIndex] + 4.0;
 			}
 
+			stripElements[stripIndex] = (G3D::int16)(
+				stripAxisCells / strips + (i < stripAxisCells % strips ? 1 : 0)
+			);
 			buildFace<face>(
 				deform, G3D::Rect2D::xyxy(minCorner, maxCorner), faceZ, texCoord, texDelta, stripIndex, stripElements
 			);

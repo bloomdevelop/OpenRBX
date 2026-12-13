@@ -101,14 +101,18 @@ private:
 
 		bool operator<(const TextureKey& other) const
 		{
+			// Lexicographic on (base key, studsPerTile): checking only one
+			// direction made both a<b and b<a reachable for keys differing
+			// in both, which is UB inside std::map.
 			if (DecalKey::operator<(other)) {
 				return true;
 			}
-
+			if (other.DecalKey::operator<(*this)) {
+				return false;
+			}
 			if (studsPerTile.x != other.studsPerTile.x) {
 				return studsPerTile.x < other.studsPerTile.x;
 			}
-
 			return studsPerTile.y < other.studsPerTile.y;
 		}
 	};
@@ -189,6 +193,7 @@ void MeshFactory<T, N>::flushCache()
 {
 	cache1.clear();
 	decalCache.clear();
+	textureCache.clear();
 }
 
 template <class T, int N>
