@@ -47,6 +47,7 @@ public:
 		void addToQueue(const G3D::ReferenceCountedPointer<Chunk>& chunk);
 		void optimize(AggregatingSceneManager& sceneManager, double maxTime);
 		void clear() { queue.clear(); }
+		bool queueEmpty() const { return queue.empty(); }
 
 		using Queue = std::vector<G3D::ReferenceCountedPointer<Chunk>>;
 

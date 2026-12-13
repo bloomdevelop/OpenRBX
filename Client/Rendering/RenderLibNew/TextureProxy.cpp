@@ -39,11 +39,19 @@ TextureProxyRef TextureProxy::shade(const G3D::Color3& baseColor, const TextureP
 	return answer;
 }
 
-std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::Renderer* renderer)
+TextureProxy::~TextureProxy()
+{
+	if (m_glTexture && m_glRenderer) {
+		m_glRenderer->releaseTexture(m_glTexture);
+	}
+}
+
+std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(const std::shared_ptr<RBX::Graphics::Renderer>& renderer)
 {
 	if (m_glTexture || !renderer) {
 		return m_glTexture;
 	}
+	m_glRenderer = renderer;
 
 	try {
 		if (!shadeTexture.isNull()) {
@@ -77,18 +85,19 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 				desc.height = image.height;
 				desc.format =
 					image.channels == 4 ? RBX::Graphics::TextureFormat::RGBA8 : RBX::Graphics::TextureFormat::RGB8;
+				desc.channels = image.channels;
 				// GImage rows are top-down, as in the legacy loader; no vertical flip.
 				desc.pixels = image.byte();
 				desc.generateMipmaps = true;
-				desc.repeat = true;
+				desc.repeat = m_repeat;
 				m_glTexture = renderer->createTexture(desc);
 			}
 			else {
-				m_glTexture = renderer->loadTexture(shadeTexture->filename, true, true);
+				m_glTexture = renderer->loadTexture(shadeTexture->filename, m_repeat, true);
 			}
 		}
 		else {
-			m_glTexture = renderer->loadTexture(filename, true, true);
+			m_glTexture = renderer->loadTexture(filename, m_repeat, true);
 		}
 
 		if (m_glTexture) {
@@ -101,6 +110,10 @@ std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(RBX::Graphics::R
 	catch (const std::exception& e) {
 		loaded = true;
 		StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load texture %s: %s", filename.c_str(), e.what());
+	}
+	catch (...) {
+		loaded = true;
+		StandardOut::singleton()->print(MESSAGE_WARNING, "Failed to load texture %s", filename.c_str());
 	}
 
 	return m_glTexture;

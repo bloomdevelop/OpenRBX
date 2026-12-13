@@ -5,6 +5,10 @@
 #include <GLG3D/LightingParameters.h>
 #include <GLG3D/ToneMap.h>
 
+namespace RBX::Graphics {
+class Renderer;
+}
+
 namespace RBX::RenderNew {
 
 class EffectSettings
@@ -31,7 +35,8 @@ public:
 		float cameraDistanceFromCharacters,
 		const G3D::ReferenceCountedPointer<G3D::Lighting>& desiredLighting,
 		const G3D::LightingParameters& desiredSkyParameters,
-		G3D::LightingParameters& outSkyParameters
+		G3D::LightingParameters& outSkyParameters,
+		RBX::Graphics::Renderer* renderer
 	);
 
 	bool stencilShadows() const { return _stencilShadows; }

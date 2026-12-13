@@ -52,14 +52,21 @@ Mesh::Level::Level() : primitive(G3D::RenderDevice::TRIANGLES), m_glMeshDirty(tr
 {
 }
 
-std::shared_ptr<RBX::Graphics::Mesh> Mesh::Level::getGLMesh(RBX::Graphics::Renderer* renderer)
+std::shared_ptr<RBX::Graphics::Mesh> Mesh::Level::getGLMesh(const std::shared_ptr<RBX::Graphics::Renderer>& renderer)
 {
 	if (!renderer) {
 		return nullptr;
 	}
 
-	if (m_glMesh && !m_glMeshDirty) {
+	if (m_glMesh && !m_glMeshDirty && m_glMeshRenderer == renderer) {
 		return m_glMesh;
+	}
+	if (m_glMesh && m_glMeshRenderer && m_glMeshRenderer != renderer) {
+		// Buffers belong to another context/device; free them there and
+		// rebuild for this renderer instead of reusing them.
+		m_glMeshRenderer->releaseMesh(m_glMesh);
+		m_glMesh.reset();
+		m_glMeshRenderer = nullptr;
 	}
 
 	if (primitive != G3D::RenderDevice::TRIANGLES && primitive != G3D::RenderDevice::QUADS) {
@@ -119,7 +126,11 @@ std::shared_ptr<RBX::Graphics::Mesh> Mesh::Level::getGLMesh(RBX::Graphics::Rende
 		}
 	}
 
+	if (m_glMesh && m_glMeshRenderer) {
+		m_glMeshRenderer->releaseMesh(m_glMesh);
+	}
 	m_glMesh = renderer->createMesh(data);
+	m_glMeshRenderer = renderer;
 	m_glMeshDirty = false;
 	return m_glMesh;
 }
@@ -127,6 +138,9 @@ std::shared_ptr<RBX::Graphics::Mesh> Mesh::Level::getGLMesh(RBX::Graphics::Rende
 void Mesh::invalidateGLMeshes()
 {
 	for (int i = 0; i < levels.size(); ++i) {
+		if (levels[i]->m_glMesh && levels[i]->m_glMeshRenderer) {
+			levels[i]->m_glMeshRenderer->releaseMesh(levels[i]->m_glMesh);
+		}
 		levels[i]->m_glMesh.reset();
 		levels[i]->m_glMeshDirty = true;
 	}
@@ -138,7 +152,72 @@ G3D::ReferenceCountedPointer<Mesh> Mesh::aggregate(
 	float& outBoundingRadius
 )
 {
-	return nullptr;
+	if (chunkArray.empty()) {
+		return nullptr;
+	}
+
+	// Aggregate frame anchors at the first component; every component's
+	// vertices are re-expressed in that frame and merged into one
+	// triangle level (quads split into two triangles).
+	outCFrame = chunkArray[0]->cframe();
+	const G3D::CoordinateFrame inverse = outCFrame.inverse();
+	outBoundingRadius = 0.0f;
+
+	G3D::ReferenceCountedPointer<Mesh> result = new Mesh();
+	LevelRef outLevel = new Level(G3D::RenderDevice::TRIANGLES);
+	result->levels.append(outLevel);
+
+	for (const G3D::ReferenceCountedPointer<Chunk>& chunk : chunkArray) {
+		if (chunk.isNull()) {
+			continue;
+		}
+		G3D::ReferenceCountedPointer<Mesh> mesh = chunk->getMesh();
+		if (mesh.isNull()) {
+			continue;
+		}
+		const G3D::CoordinateFrame relative = inverse * chunk->cframe();
+		const float reach = (chunk->cframe().translation - outCFrame.translation).magnitude() + chunk->radius;
+		outBoundingRadius = std::max(outBoundingRadius, reach);
+
+		for (int levelIndex = 0; levelIndex < mesh->levels.size(); ++levelIndex) {
+			LevelRef source = mesh->levels[levelIndex];
+			const bool quads = source->primitive == G3D::RenderDevice::QUADS;
+			const int stride = quads ? 4 : 3;
+			for (int i = 0; i + stride <= source->indexArray.size(); i += stride) {
+				unsigned int owned[4] = {0, 0, 0, 0};
+				bool valid = true;
+				for (int k = 0; k < stride && valid; ++k) {
+					const unsigned int src = (unsigned int)source->indexArray[i + k];
+					valid = src < (unsigned int)visibleGeometry.vertexArray.size() &&
+							src < (unsigned int)visibleGeometry.normalArray.size() &&
+							src < (unsigned int)texCoordArray.size();
+				}
+				if (!valid) {
+					continue;
+				}
+				for (int k = 0; k < stride; ++k) {
+					const unsigned int src = (unsigned int)source->indexArray[i + k];
+					const G3D::Vector3 vertex = relative.pointToWorldSpace(visibleGeometry.vertexArray[src]);
+					const G3D::Vector3 normal = relative.rotation * visibleGeometry.normalArray[src];
+					const unsigned int created = allocVertex(vertex, normal, texCoordArray[src], true);
+					owned[k] = allocVertex(created, 1);
+					freeVertex(created);
+				}
+				if (quads) {
+					outLevel->indexArray.append(owned[0], owned[1], owned[2]);
+					outLevel->indexArray.append(owned[0], owned[2], owned[3]);
+				}
+				else {
+					outLevel->indexArray.append(owned[0], owned[1], owned[2]);
+				}
+			}
+		}
+	}
+
+	if (outLevel->indexArray.size() == 0) {
+		return nullptr;
+	}
+	return result;
 }
 
 unsigned int Mesh::allocVertex(
@@ -178,9 +257,6 @@ void Mesh::freeVertex(unsigned int index)
 {
 	if (vertexRefCounts.getCArray() != nullptr && vertexRefCounts.size() != 0) {
 		vertexRefCount--;
-		if (vertexRefCount < 20) {
-			G3D::Log::common()->printf("vertexRefCount = %d\n", vertexRefCount);
-		}
 
 		int refCount = vertexRefCounts[index];
 		if (refCount == 1) {
@@ -195,6 +271,9 @@ void Mesh::freeVertex(unsigned int index)
 
 Mesh::Level::~Level()
 {
+	if (m_glMesh && m_glMeshRenderer) {
+		m_glMeshRenderer->releaseMesh(m_glMesh);
+	}
 	for (int i = 0; i < indexArray.size(); i++) {
 		freeVertex(indexArray[i]);
 	}

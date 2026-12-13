@@ -1,6 +1,7 @@
 #include "renderlibnew/EffectSettings.h"
 
-#include <GLG3D/glcalls.h>
+#include "rbxgraphics/Renderer.h"
+
 #include <algorithm>
 #include <memory>
 
@@ -24,12 +25,16 @@ G3D::ReferenceCountedPointer<G3D::Lighting> EffectSettings::update(
 	float cameraDistanceFromCharacters,
 	const G3D::ReferenceCountedPointer<G3D::Lighting>& desiredLighting,
 	const G3D::LightingParameters& desiredSkyParameters,
-	G3D::LightingParameters& outSkyParameters
+	G3D::LightingParameters& outSkyParameters,
+	RBX::Graphics::Renderer* renderer
 )
 {
 	int numLights = desiredLighting->lightArray.size();
 	int numShadowLights = G3D::iMin(desiredLighting->shadowedLightArray.size(), 8);
-	int maxLights = G3D::glGetInteger(GL_MAX_LIGHTS) - 3;
+	// Never query GL directly here: on the Vulkan backend no GL context is
+	// current on this thread and the call is undefined.
+	const int hardwareLights = renderer ? renderer->maxHardwareLights() : 8;
+	int maxLights = hardwareLights - 3;
 	int numNonShadowLights = numLights >= maxLights ? maxLights : numLights;
 	numNonShadowLights = numNonShadowLights > 0 ? numNonShadowLights : 0;
 
@@ -46,8 +51,6 @@ G3D::ReferenceCountedPointer<G3D::Lighting> EffectSettings::update(
 
 	G3D::ReferenceCountedPointer<G3D::Lighting> lighting = G3D::Lighting::create();
 	*lighting = *desiredLighting;
-
-	G3D::glGetInteger(GL_STENCIL_BITS);
 
 	static const float SKY_BOX = 10.0f;
 	if (shadingDetail >= SKY_BOX) {

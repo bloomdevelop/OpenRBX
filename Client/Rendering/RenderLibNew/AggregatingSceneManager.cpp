@@ -258,6 +258,8 @@ AggregatingSceneManager::AggregatingSceneManager(RenderScene* renderScene) : Sce
 
 void AggregatingSceneManager::Bucket::optimize(AggregatingSceneManager& sceneManager, double maxTime)
 {
+	(void) sceneManager;
+	(void) maxTime;
 	if (queue.size() * 4 < aggregationSize) {
 		return;
 	}
@@ -327,6 +329,15 @@ void AggregatingSceneManager::prerender(double optimizationTime)
 	invalidMovingModels.clear();
 
 	if (aggregationSize > 1) {
+		// Drop empty buckets so the map does not pin materials forever.
+		for (auto iter = buckets.begin(); iter != buckets.end();) {
+			if (iter->second->queueEmpty()) {
+				iter = buckets.erase(iter);
+			}
+			else {
+				++iter;
+			}
+		}
 		std::map<BucketKey, BucketRef>::iterator iter = buckets.begin();
 		std::map<BucketKey, BucketRef>::iterator end = buckets.end();
 		while (timeUp > G3D::System::getTick() && iter != end) {
