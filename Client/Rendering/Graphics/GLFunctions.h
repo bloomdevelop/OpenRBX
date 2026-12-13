@@ -48,7 +48,8 @@ namespace RBX::Graphics::GL {
 // Entry points absent from some profiles (notably glDrawBuffer on GLES2).
 // Missing pointers stay null; callers degrade gracefully.
 #define RBX_GL_GLES_FUNCTIONS(X)                                                                                       \
-	X(PFNGLCLEARDEPTHPROC, ClearDepthf)                                                                                \
+	X(PFNGLCLEARDEPTHFPROC, ClearDepthf)                                                                               \
+	X(PFNGLCLEARDEPTHPROC, ClearDepth)                                                                                 \
 	X(PFNGLDRAWBUFFERPROC, DrawBuffer)                                                                                 \
 	X(PFNGLGENERATEMIPMAPPROC, GenerateMipmap)                                                                         \
 	X(PFNGLREADPIXELSPROC, ReadPixels)                                                                                 \

@@ -43,16 +43,16 @@ bool loadGLESFunctions(void* (*getProcAddress)(const char* name))
 	if (!getProcAddress) {
 		return false;
 	}
-	ClearDepthf = reinterpret_cast<PFNGLCLEARDEPTHPROC>(getProcAddress("glClearDepthf"));
-	if (!ClearDepthf) {
-		// Desktop GL spells the same function without the 'f' suffix.
-		ClearDepthf = reinterpret_cast<PFNGLCLEARDEPTHPROC>(getProcAddress("glClearDepth"));
-	}
+	ClearDepthf = reinterpret_cast<PFNGLCLEARDEPTHFPROC>(getProcAddress("glClearDepthf"));
+	// Desktop GL spells the double-precision entry point without the 'f'.
+	ClearDepth = reinterpret_cast<PFNGLCLEARDEPTHPROC>(getProcAddress("glClearDepth"));
 	DrawBuffer = reinterpret_cast<PFNGLDRAWBUFFERPROC>(getProcAddress("glDrawBuffer"));
 	GenerateMipmap = reinterpret_cast<PFNGLGENERATEMIPMAPPROC>(getProcAddress("glGenerateMipmap"));
 	ReadPixels = reinterpret_cast<PFNGLREADPIXELSPROC>(getProcAddress("glReadPixels"));
 	ReadBuffer = reinterpret_cast<PFNGLREADBUFFERPROC>(getProcAddress("glReadBuffer"));
-	return GenerateMipmap && ReadPixels;
+	// glGenerateMipmap is optional (callers null-check it); requiring it
+	// failed context creation on pre-3.0 desktop GL without the extension.
+	return ReadPixels != nullptr;
 }
 
 namespace {

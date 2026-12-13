@@ -146,7 +146,8 @@ typedef void(APIENTRY* PFNGLVERTEXATTRIBPOINTERPROC)(GLuint, GLint, GLenum, GLbo
 // not expose the draw/read buffer selectors, so they are loaded lazily.
 typedef void(APIENTRY* PFNGLDRAWBUFFERPROC)(GLenum);
 typedef void(APIENTRY* PFNGLREADBUFFERPROC)(GLenum);
-typedef void(APIENTRY* PFNGLCLEARDEPTHPROC)(GLfloat);
+typedef void(APIENTRY* PFNGLCLEARDEPTHFPROC)(GLclampf);
+typedef void(APIENTRY* PFNGLCLEARDEPTHPROC)(GLdouble);
 typedef void(APIENTRY* PFNGLGENERATEMIPMAPPROC)(GLenum);
 typedef void(APIENTRY* PFNGLREADPIXELSPROC)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 
