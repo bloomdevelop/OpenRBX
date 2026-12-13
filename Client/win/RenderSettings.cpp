@@ -15,7 +15,6 @@ const float defaultMaxMeshDetail = 50.0f;
 const char sRenderSettings[] = "RenderSettings";
 
 CRenderSettings::AASamples aaSamples = CRenderSettings::c_aaSamplesNone;
-G3D::Vector2int16 defaultWindowSize(800, 600);
 CRenderSettings::GraphicsMode latchedGraphicsMode;
 
 static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::GraphicsMode> prop_graphicsMode(
@@ -86,10 +85,6 @@ static RBX::Reflection::EnumPropDescriptor<CRenderSettings, CRenderSettings::Ant
 	"Antialiasing", "General", &CRenderSettings::getAntialiasingMode, &CRenderSettings::setAntialiasingMode
 );
 
-static RBX::Reflection::PropDescriptor<CRenderSettings, G3D::Vector2int16> prop_WindowSize(
-	"WindowSize", "Screen", &CRenderSettings::getWindowSize, &CRenderSettings::setWindowSize
-);
-
 static RBX::Reflection::PropDescriptor<CRenderSettings, G3D::Vector2int16> prop_FullscreenSize(
 	"FullscreenSize", "Screen", &CRenderSettings::getFullscreenSize, &CRenderSettings::setFullscreenSize
 );
@@ -154,11 +149,6 @@ CRenderSettings::AASamples CRenderSettings::getAASamples() const
 G3D::Vector2int16 CRenderSettings::getFullscreenSize() const
 {
 	return m_fullscreenSize;
-}
-
-G3D::Vector2int16 CRenderSettings::getWindowSize() const
-{
-	return m_windowSize;
 }
 
 int CRenderSettings::getAggregateSize() const
@@ -246,7 +236,7 @@ CRenderSettings::CRenderSettings()
 	  m_frameRateManagerMode(c_frameRateManagerModeAutomatic), m_minShadingQuality(defaultMinShadingQuality),
 	  m_maxShadingQuality(defaultMaxShadingQuality), m_minMeshDetail(defaultMinMeshDetail),
 	  m_maxMeshDetail(defaultMaxMeshDetail), m_delaySwapBuffer(true), m_fullscreenSize(defaultFullscreenSize()),
-	  m_windowSize(defaultWindowSize), m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024),
+	  m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024),
 	  m_shadowBias(0.0005f), m_shadowDistance(200.0f), m_shadowFrustumFit(true), m_shadowTexelSnap(true),
 	  m_shadowPcfQuality(2), m_shadowBetterBias(true), m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f),
 	  m_shadowCascadeCount(4)
@@ -267,14 +257,6 @@ void CRenderSettings::setFullscreenSize(G3D::Vector2int16 value)
 	if (value != m_fullscreenSize) {
 		m_fullscreenSize = value;
 		raisePropertyChanged(prop_FullscreenSize);
-	}
-}
-
-void CRenderSettings::setWindowSize(G3D::Vector2int16 value)
-{
-	if (value != m_windowSize) {
-		m_windowSize = value;
-		raisePropertyChanged(prop_WindowSize);
 	}
 }
 
@@ -371,13 +353,19 @@ void CRenderSettings::setAntialiasingMode(AntialiasingMode value)
 
 void CRenderSettings::setShadowMode(ShadowMode value)
 {
+	// Automatic means "on, subject to Lighting.ShadowsEnabled" (the
+	// per-place switch in View), not off: only Off disables shadows
+	// globally here. Sync the global even when the mode value itself is
+	// unchanged (e.g. a saved Automatic applied at load), otherwise the
+	// global keeps whatever default it started with.
+	const bool enabled = value != c_shadowModeOff;
+	if (enabled != RBX::ViewBase::getShadowsEnabled()) {
+		RBX::ViewBase::getShadowsEnabled() = enabled;
+		raisePropertyChanged(prop_Shadow);
+	}
 	if (value != m_shadowMode) {
 		m_shadowMode = value;
-		bool enabled = value != c_shadowModeAutomatic && value != c_shadowModeOff;
-		if (enabled != RBX::ViewBase::getShadowsEnabled()) {
-			RBX::ViewBase::getShadowsEnabled() = enabled;
-			raisePropertyChanged(prop_Shadow);
-		}
+		raisePropertyChanged(prop_Shadow);
 	}
 }
 

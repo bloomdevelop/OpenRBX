@@ -12,8 +12,6 @@ extern const float defaultMinShadingQuality;
 extern const float defaultMaxShadingQuality;
 extern const float defaultMinMeshDetail;
 extern const float defaultMaxMeshDetail;
-extern G3D::Vector2int16 defaultWindowSize;
-
 class CRenderSettings;
 
 class CRenderSettings : public RBX::GlobalSettingsItem<CRenderSettings, sRenderSettings>
@@ -86,11 +84,9 @@ public:
 	AntialiasingMode getAntialiasingMode() const;
 	AASamples getAASamples() const;
 	G3D::Vector2int16 getFullscreenSize() const;
-	G3D::Vector2int16 getWindowSize() const;
 	int getAggregateSize() const;
 	void setAASamples(AASamples value);
 	void setFullscreenSize(G3D::Vector2int16 value);
-	void setWindowSize(G3D::Vector2int16 value);
 	void setMinShadingQuality(float value);
 	void setMaxShadingQuality(float value);
 	void setMinMeshDetail(float value);
@@ -142,7 +138,6 @@ public:
 	bool m_delaySwapBuffer;
 	std::string m_profileName;
 	G3D::Vector2int16 m_fullscreenSize;
-	G3D::Vector2int16 m_windowSize;
 	ShadowTechnique m_shadowTechnique;
 	int m_shadowMapSize;
 	float m_shadowBias;

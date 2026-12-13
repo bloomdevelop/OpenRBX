@@ -50,7 +50,7 @@ public:
 
 private:
 	bool m_skyBoxValid;
-	RBX::Graphics::Renderer* renderer = nullptr;
+	std::shared_ptr<RBX::Graphics::Renderer> renderer;
 	std::shared_ptr<RBX::Graphics::Texture> m_skyBoxGL;
 	// Sun directions each baked cubemap was last generated for; rebaked
 	// when the sun has moved enough; GL rebakes on a different threshold.
@@ -63,7 +63,7 @@ public:
 	View(std::shared_ptr<DataModel> dataModel);
 	~View() override;
 
-	void setRenderer(RBX::Graphics::Renderer* value);
+	void setRenderer(const std::shared_ptr<RBX::Graphics::Renderer>& value);
 	void render(void* rd) override;
 
 	float getShadingQuality() const override;
