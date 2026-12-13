@@ -69,9 +69,13 @@ maps, the default) and `Stencil (experimental)`. Stencil shadows follow the
 old modulative stencil approach: each mesh keeps a CPU-side edge list, the
 silhouette is found against the light direction each frame, and extruded
 volumes are drawn in one batch into the stencil buffer with depth-fail
-counting. The stencil path has known bugs, so prefer `Shadow Map` unless you
-are testing it. It falls back to shadow maps when the framebuffer has no
-stencil buffer.
+counting. The stencil path's depth-fail counting leaks along volume walls
+that intersect receivers — on studded brick geometry that is thousands of
+small prisms, so floors and walls pick up long scratch/streak artifacts and
+local lights inside their own part are over-shadowed. The OpenGL renderer
+therefore currently routes the Stencil technique to shadow maps (with a
+one-time warning) until the volume path is fixed; the stencil code is kept
+for experimentation.
 
 Translucent parts cast **colored shadows**. The tint is per chunk
 (`Chunk::shadowTint()`), not per material: mega-texture materials are shared
@@ -110,6 +114,9 @@ Translucent casters are opaque blockers in stencil mode.
 
 ## Remaining differences
 
+- OpenGL ignores MSAA `samples` requests at attach: 3D renders into a
+  single-sample (possibly downscaled) scene FBO resolved by blit, and the
+  2D pass needs no AA at native resolution.
 - Vulkan uses a single directional shadow map (one cascade) with PCF/bias;
   local lights are lit but unshadowed. It has no translucent transmittance
   (coloured-shadow) parity, no stencil-shadow volumes, no MSAA (it ignores
