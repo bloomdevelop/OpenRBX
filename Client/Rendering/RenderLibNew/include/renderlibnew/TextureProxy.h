@@ -48,6 +48,9 @@ public:
 
 	~TextureProxy() override;
 
+	/** Returns true when the cached texture belongs to renderer; otherwise frees it through its owner. */
+	bool prepareGLTexture(const std::shared_ptr<RBX::Graphics::Renderer>& renderer);
+
 	TextureProxyRef shade(const G3D::Color3& baseColor, const TextureProxyRef& baseTex);
 
 	TextureProxyRef alphaOnlyVersion();

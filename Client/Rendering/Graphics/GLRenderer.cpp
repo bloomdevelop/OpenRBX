@@ -5447,10 +5447,10 @@ bool GLRenderer::readPixels(int x, int y, int width, int height, std::vector<std
 
 	const bool useSceneFbo = m_offscreen && m_sceneFramebuffer != 0 && m_renderWidth > 0 && m_renderHeight > 0;
 	if (!useSceneFbo) {
-		if (!loadShadowFunctions() || !shadowBindFramebuffer) {
-			return false;
+		// Without FBO support the read framebuffer is necessarily the default one.
+		if (loadShadowFunctions() && shadowBindFramebuffer) {
+			shadowBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 		}
-		shadowBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 		GL::ReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 		invalidateStateCache();
 		return true;

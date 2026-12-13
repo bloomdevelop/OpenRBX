@@ -1,11 +1,10 @@
 #include "RenderSettings.h"
 
 #include "ViewBase.h"
+#include "renderlibnew/AggregatingSceneManager.h"
 
 #include <GLG3D/DXCaps.h>
 #include <algorithm>
-
-static int aggregateSize = 1;
 
 const float defaultMinShadingQuality = 20.0f;
 const float defaultMaxShadingQuality = 20.0f;
@@ -153,7 +152,7 @@ G3D::Vector2int16 CRenderSettings::getFullscreenSize() const
 
 int CRenderSettings::getAggregateSize() const
 {
-	return aggregateSize;
+	return static_cast<int>(RBX::RenderNew::AggregatingSceneManager::aggregationSize);
 }
 
 template <>
@@ -241,6 +240,7 @@ CRenderSettings::CRenderSettings()
 	  m_shadowBetterBias(true), m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f), m_shadowCascadeCount(4)
 {
 	setName("Rendering");
+	RBX::RenderNew::AggregatingSceneManager::aggregationSize = 1;
 }
 
 void CRenderSettings::setAASamples(AASamples value)
@@ -308,8 +308,9 @@ void CRenderSettings::setMaxMeshDetail(float value)
 void CRenderSettings::setAggregateSize(int value)
 {
 	int size = std::min(1000, std::max(1, value));
-	if (size != aggregateSize) {
-		aggregateSize = size;
+	auto& aggregationSize = RBX::RenderNew::AggregatingSceneManager::aggregationSize;
+	if (size != static_cast<int>(aggregationSize)) {
+		aggregationSize = static_cast<unsigned int>(size);
 		raisePropertyChanged(prop_AggregateSize);
 	}
 }

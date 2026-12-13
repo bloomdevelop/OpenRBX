@@ -46,14 +46,28 @@ TextureProxy::~TextureProxy()
 	}
 }
 
+bool TextureProxy::prepareGLTexture(const std::shared_ptr<RBX::Graphics::Renderer>& renderer)
+{
+	if (m_glTexture && m_glRenderer && m_glRenderer != renderer) {
+		// The texture belongs to another context/device; free it there before rebuilding.
+		m_glRenderer->releaseTexture(m_glTexture);
+		m_glTexture.reset();
+		m_glRenderer.reset();
+	}
+	m_glRenderer = renderer;
+	return static_cast<bool>(m_glTexture);
+}
+
 std::shared_ptr<RBX::Graphics::Texture> TextureProxy::resolveGL(
 	const std::shared_ptr<RBX::Graphics::Renderer>& renderer
 )
 {
-	if (m_glTexture || !renderer) {
+	if (!renderer) {
 		return m_glTexture;
 	}
-	m_glRenderer = renderer;
+	if (prepareGLTexture(renderer)) {
+		return m_glTexture;
+	}
 
 	try {
 		if (!shadeTexture.isNull()) {
