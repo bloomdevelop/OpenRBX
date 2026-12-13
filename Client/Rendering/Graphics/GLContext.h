@@ -65,6 +65,7 @@ private:
 	bool m_offscreen = false;
 	// EGL handles are kept opaque so this header needs no EGL headers.
 	void* m_eglDisplay = nullptr;
+	void* m_eglConfig = nullptr;
 	void* m_eglSurface = nullptr;
 	void* m_eglContext = nullptr;
 	bool m_surfaceless = false;

@@ -150,6 +150,8 @@ bool chooseEGLConfig(EGLDisplay display, GLContextApi requested, int samples, bo
 #endif
 				EGLint foundSamples = 0;
 				eglGetConfigAttrib(display, configs[i], EGL_SAMPLES, &foundSamples);
+				choice.config = configs[i];
+				choice.samples = foundSamples;
 				choice.api = requested == GLContextApi::Desktop
 								 ? GLContextApi::Desktop
 								 : (renderableTypes[renderable] == EGL_OPENGL_ES3_BIT ? GLContextApi::GLES3
@@ -690,6 +692,7 @@ bool GLContext::createEGL(void* nativeParent, int width, int height, int samples
 		return false;
 	}
 	m_eglContext = context;
+	m_eglConfig = choice.config;
 
 	EGLSurface surface = EGL_NO_SURFACE;
 	if (m_offscreen) {
@@ -958,6 +961,25 @@ void GLContext::resize(int width, int height)
 {
 	m_width = clampDimension(width);
 	m_height = clampDimension(height);
+	if (m_offscreen && m_eglDisplay && m_eglContext && m_eglSurface && !m_surfaceless && m_eglConfig) {
+		// EGL pbuffer surfaces have a fixed size; recreate at the new one
+		// (previously resizes silently kept the old surface size).
+		EGLDisplay display = static_cast<EGLDisplay>(m_eglDisplay);
+		EGLContext context = static_cast<EGLContext>(m_eglContext);
+		eglDestroySurface(display, static_cast<EGLSurface>(m_eglSurface));
+		const EGLint pbufferAttributes[] = {EGL_WIDTH, m_width, EGL_HEIGHT, m_height, EGL_NONE};
+		EGLSurface surface =
+			eglCreatePbufferSurface(display, static_cast<EGLConfig>(m_eglConfig), pbufferAttributes);
+		if (surface == EGL_NO_SURFACE) {
+			m_eglSurface = nullptr;
+			m_surfaceless = true;
+			eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+		}
+		else {
+			m_eglSurface = surface;
+			eglMakeCurrent(display, surface, surface, context);
+		}
+	}
 #ifdef _WIN32
 	if (m_window && (!m_eglDisplay || !m_offscreen)) {
 		MoveWindow(static_cast<HWND>(m_window), 0, 0, m_width, m_height, TRUE);
