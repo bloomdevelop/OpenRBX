@@ -14,8 +14,14 @@ static void SphereTransform(
 	const G3D::Vector2int16& ivertex
 )
 {
-	normal = vertex.unit();
-	vertex = normal * radius;
+	const G3D::Vector3 direction = vertex.unit();
+	// Ellipsoid normals are direction/radius, not the radial direction.
+	normal = G3D::Vector3(
+				 radius.x > 1e-6f ? direction.x / radius.x : 0.0f,
+				 radius.y > 1e-6f ? direction.y / radius.y : 0.0f,
+				 radius.z > 1e-6f ? direction.z / radius.z : 0.0f)
+				 .unit();
+	vertex = direction * radius;
 }
 
 class SphereBuilder : public LevelBuilder

@@ -26,6 +26,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.x > 0) {
 			vertex.x -= shoulderInset + inset;
 			tex.x -= shoulderInset;
@@ -60,6 +61,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.x > 0) {
 			vertex.x -= inset;
 		}
@@ -72,6 +74,12 @@ public:
 		}
 		else {
 			vertex.y += inset;
+		}
+		if (vertex.y > 0.0f) {
+			// The shoulder taper slants this face; tilt the normal with it
+			// instead of leaving the flat face normal.
+			const float slope = shoulderInset / std::max(radius.y, 1e-4f);
+			normal = G3D::Vector3(0.0f, slope, 1.0f).unit();
 		}
 	}
 };
@@ -93,6 +101,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.x > 0) {
 			vertex.x -= inset;
 		}

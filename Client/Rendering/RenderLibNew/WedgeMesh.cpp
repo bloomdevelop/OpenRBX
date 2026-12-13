@@ -27,6 +27,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.y > 0) {
 			vertex.y -= inset;
 			vertex.x = (fabs(vertex.x) - inset) * flip;
@@ -59,6 +60,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.x > 0) {
 			vertex.x -= 2 * inset;
 		}
@@ -90,6 +92,7 @@ public:
 		const G3D::Vector2int16& ivertex
 	)
 	{
+		const float inset = std::min(this->inset, std::min(radius.x, radius.y));
 		if (vertex.x > 0) {
 			vertex.x -= inset;
 		}

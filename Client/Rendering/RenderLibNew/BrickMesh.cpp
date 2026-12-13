@@ -99,6 +99,11 @@ void meshFace(
 
 	G3D::Vector3 faceCorner =
 		G3D::abs(RBX::ViewNew::uvwToObject<N>(halfSize)) - G3D::Vector3(inset, inset, BrickMesh::bevel);
+	// Parts thinner than the inset would otherwise get negative corners:
+	// FLAT faces mirror (culled), tile loops emit nothing and the corner
+	// extraction below reads out of bounds. Clamp to a degenerate face.
+	faceCorner = G3D::Vector3(
+		std::max(0.0f, faceCorner.x), std::max(0.0f, faceCorner.y), std::max(0.0f, faceCorner.z));
 
 	G3D::Vector2 studsPerTile(0.0f, 0.0f);
 	G3D::Vector2 textureOffset(0.0f, 0.0f);
@@ -127,8 +132,8 @@ void meshFace(
 
 	textureOffset.x += colorIndex / 32.0;
 
-	static G3D::Vector2 lastPerturbationMin;
-	static G3D::Vector2 lastPerturbationMax;
+	static G3D::Vector2 lastPerturbationMin[6];
+	static G3D::Vector2 lastPerturbationMax[6];
 
 	G3D::Vector2 perturbationMin;
 	G3D::Vector2 perturbationMax;
@@ -138,12 +143,12 @@ void meshFace(
 		perturbationMax.x = G3D::uniformRandom() > 0.5f ? perturbationMin.x : -perturbationMin.x;
 		perturbationMax.y = G3D::uniformRandom() > 0.5f ? perturbationMin.y : -perturbationMin.y;
 
-		lastPerturbationMin = perturbationMin;
-		lastPerturbationMax = perturbationMax;
+		lastPerturbationMin[N] = perturbationMin;
+		lastPerturbationMax[N] = perturbationMax;
 	}
 	else {
-		perturbationMin = lastPerturbationMin;
-		perturbationMax = lastPerturbationMax;
+		perturbationMin = lastPerturbationMin[N];
+		perturbationMax = lastPerturbationMax[N];
 	}
 
 	if (surfaceType == FLAT) {
@@ -197,7 +202,7 @@ void meshFace(
 		static std::vector<unsigned int> indices;
 		indices.clear();
 
-		int countY;
+		int countY = 0;
 		while (minCorner.x < faceCorner.x) {
 			G3D::Vector2 maxCorner;
 			maxCorner.x = std::min(minCorner.x + studsPerTile.x, faceCorner.x);
@@ -263,10 +268,45 @@ void meshFace(
 			minNormal.x = maxNormal.x;
 		}
 
-		corners[0] = indices[0];
-		corners[1] = indices[(countX - 1) * countY * 4 + 1];
-		corners[2] = indices[countY * countX * 4 - 2];
-		corners[3] = indices[countY * 4 - 1];
+		if (countX == 0 || countY == 0) {
+			// Degenerate face (zero extent): emit the four clamped corners
+			// so bevel strips still have valid vertices to connect.
+			unsigned int i0 = RBX::RenderNew::Mesh::allocVertex(
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(-faceCorner.x, -faceCorner.y, faceCorner.z)),
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(perturbationMin.x, perturbationMin.y, 1.0f)),
+				textureOffset,
+				true
+			);
+			unsigned int i1 = RBX::RenderNew::Mesh::allocVertex(
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(faceCorner.x, -faceCorner.y, faceCorner.z)),
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(perturbationMax.x, perturbationMin.y, 1.0f)),
+				textureOffset,
+				true
+			);
+			unsigned int i2 = RBX::RenderNew::Mesh::allocVertex(
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(faceCorner.x, faceCorner.y, faceCorner.z)),
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(perturbationMax.x, perturbationMax.y, 1.0f)),
+				textureOffset,
+				true
+			);
+			unsigned int i3 = RBX::RenderNew::Mesh::allocVertex(
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(-faceCorner.x, faceCorner.y, faceCorner.z)),
+				RBX::ViewNew::uvwToObject<N>(G3D::Vector3(perturbationMin.x, perturbationMax.y, 1.0f)),
+				textureOffset,
+				true
+			);
+			level->indexArray.append(i0, i1, i2, i3);
+			corners[0] = i0;
+			corners[1] = i1;
+			corners[2] = i2;
+			corners[3] = i3;
+		}
+		else {
+			corners[0] = indices[0];
+			corners[1] = indices[(countX - 1) * countY * 4 + 1];
+			corners[2] = indices[countY * countX * 4 - 2];
+			corners[3] = indices[countY * 4 - 1];
+		}
 	}
 }
 
