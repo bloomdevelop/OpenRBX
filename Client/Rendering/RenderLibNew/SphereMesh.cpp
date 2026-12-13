@@ -19,7 +19,8 @@ static void SphereTransform(
 	normal = G3D::Vector3(
 				 radius.x > 1e-6f ? direction.x / radius.x : 0.0f,
 				 radius.y > 1e-6f ? direction.y / radius.y : 0.0f,
-				 radius.z > 1e-6f ? direction.z / radius.z : 0.0f)
+				 radius.z > 1e-6f ? direction.z / radius.z : 0.0f
+	)
 				 .unit();
 	vertex = direction * radius;
 }

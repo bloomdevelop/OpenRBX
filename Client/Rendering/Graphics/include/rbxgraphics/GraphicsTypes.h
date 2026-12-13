@@ -86,10 +86,7 @@ struct Color4
 	static Color4 black() { return Color4(0.0f, 0.0f, 0.0f, 1.0f); }
 	static Color4 clear() { return Color4(0.0f, 0.0f, 0.0f, 0.0f); }
 
-	Color4 operator*(const Color4& other) const
-	{
-		return Color4(r * other.r, g * other.g, b * other.b, a * other.a);
-	}
+	Color4 operator*(const Color4& other) const { return Color4(r * other.r, g * other.g, b * other.b, a * other.a); }
 };
 
 inline std::uint32_t packColor(const Color4& color)
@@ -107,8 +104,7 @@ inline std::uint32_t packColor(const Color4& color)
  */
 struct Mat4
 {
-	float m[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-				   0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+	float m[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 
 	static Mat4 identity() { return Mat4(); }
 
@@ -117,10 +113,9 @@ struct Mat4
 		Mat4 result;
 		for (int column = 0; column < 4; ++column) {
 			for (int row = 0; row < 4; ++row) {
-				result.m[column * 4 + row] = m[0 * 4 + row] * other.m[column * 4 + 0] +
-											m[1 * 4 + row] * other.m[column * 4 + 1] +
-											m[2 * 4 + row] * other.m[column * 4 + 2] +
-											m[3 * 4 + row] * other.m[column * 4 + 3];
+				result.m[column * 4 + row] =
+					m[0 * 4 + row] * other.m[column * 4 + 0] + m[1 * 4 + row] * other.m[column * 4 + 1] +
+					m[2 * 4 + row] * other.m[column * 4 + 2] + m[3 * 4 + row] * other.m[column * 4 + 3];
 			}
 		}
 		return result;
@@ -165,9 +160,18 @@ struct Mat4
 		Vec3 y = cross(z, x);
 
 		Mat4 result;
-		result.m[0] = x.x; result.m[4] = x.y; result.m[8]  = x.z; result.m[12] = -dot(x, eye);
-		result.m[1] = y.x; result.m[5] = y.y; result.m[9]  = y.z; result.m[13] = -dot(y, eye);
-		result.m[2] = z.x; result.m[6] = z.y; result.m[10] = z.z; result.m[14] = -dot(z, eye);
+		result.m[0] = x.x;
+		result.m[4] = x.y;
+		result.m[8] = x.z;
+		result.m[12] = -dot(x, eye);
+		result.m[1] = y.x;
+		result.m[5] = y.y;
+		result.m[9] = y.z;
+		result.m[13] = -dot(y, eye);
+		result.m[2] = z.x;
+		result.m[6] = z.y;
+		result.m[10] = z.z;
+		result.m[14] = -dot(z, eye);
 		return result;
 	}
 
@@ -207,10 +211,7 @@ struct AABox
 	AABox() = default;
 	AABox(const Vec3& minimum, const Vec3& maximum) : minimum(minimum), maximum(maximum) {}
 
-	bool isNull() const
-	{
-		return minimum.x > maximum.x || minimum.y > maximum.y || minimum.z > maximum.z;
-	}
+	bool isNull() const { return minimum.x > maximum.x || minimum.y > maximum.y || minimum.z > maximum.z; }
 
 	Vec3 center() const { return (minimum + maximum) * 0.5f; }
 	Vec3 size() const { return maximum - minimum; }
@@ -287,10 +288,10 @@ struct LocalLight
 	LocalLightType type = LocalLightType::Point;
 	Vec3 position;
 	Vec3 direction = Vec3(0.0f, 0.0f, -1.0f); // spot/surface facing
-	Vec3 right = Vec3(1.0f, 0.0f, 0.0f);       // surface rectangle axes
+	Vec3 right = Vec3(1.0f, 0.0f, 0.0f);      // surface rectangle axes
 	Vec3 up = Vec3(0.0f, 1.0f, 0.0f);
-	float halfWidth = 0.0f;   // surface only
-	float halfHeight = 0.0f;  // surface only
+	float halfWidth = 0.0f;  // surface only
+	float halfHeight = 0.0f; // surface only
 	Color4 color = Color4::white();
 	float brightness = 1.0f;
 	float range = 8.0f;
@@ -318,13 +319,13 @@ struct Light
 	// RenderSettings, carried through the renderer.
 	bool shadowsEnabled = true;
 	ShadowTechnique shadowTechnique = ShadowTechnique::ShadowMap;
-	int shadowMapSize = 2048;      // square depth texture resolution
-	float shadowBias = 0.0005f;    // depth bias in normalized light-space depth
-	float shadowDistance = 200.0f; // maximum distance from the camera covered by the shadow map
-	bool shadowFrustumFit = true;  // fit the light frustum to the visible region instead of a fixed square
-	bool shadowTexelSnap = true;   // align the light grid to whole shadow texels
-	int shadowPcfQuality = 2;      // 0 hard, 1 hardware bilinear, 2 3x3 PCF, 3 5x5 PCF
-	bool shadowBetterBias = true;  // slope-scaled depth bias + normal-offset bias
+	int shadowMapSize = 2048;       // square depth texture resolution
+	float shadowBias = 0.0005f;     // depth bias in normalized light-space depth
+	float shadowDistance = 200.0f;  // maximum distance from the camera covered by the shadow map
+	bool shadowFrustumFit = true;   // fit the light frustum to the visible region instead of a fixed square
+	bool shadowTexelSnap = true;    // align the light grid to whole shadow texels
+	int shadowPcfQuality = 2;       // 0 hard, 1 hardware bilinear, 2 3x3 PCF, 3 5x5 PCF
+	bool shadowBetterBias = true;   // slope-scaled depth bias + normal-offset bias
 	float shadowSlopeBias = 0.001f; // extra normalized depth at grazing angles
 	float shadowNormalBias = 0.05f; // receiver offset along its normal, in world units
 	int shadowCascadeCount = 4;     // 1 = single map, 2-4 = cascaded maps with blended splits

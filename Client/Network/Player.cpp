@@ -198,8 +198,7 @@ void Player::setCharacter(ModelInstance* value)
 			character = shared_from(value);
 			Notifier<Player, CharacterAdded>::raise(CharacterAdded(character.get()));
 			if (Humanoid* humanoid = character->findFirstChildOfType<Humanoid>()) {
-				characterDiedConnection =
-					Humanoid::event_Died.connect(humanoid, [this]() { onCharacterDied(); }, 10);
+				characterDiedConnection = Humanoid::event_Died.connect(humanoid, [this]() { onCharacterDied(); }, 10);
 			}
 			if (Players::frontendProcessing(this, false)) {
 				onCharacterChangedFrontend();

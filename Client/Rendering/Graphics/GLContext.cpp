@@ -968,8 +968,7 @@ void GLContext::resize(int width, int height)
 		EGLContext context = static_cast<EGLContext>(m_eglContext);
 		eglDestroySurface(display, static_cast<EGLSurface>(m_eglSurface));
 		const EGLint pbufferAttributes[] = {EGL_WIDTH, m_width, EGL_HEIGHT, m_height, EGL_NONE};
-		EGLSurface surface =
-			eglCreatePbufferSurface(display, static_cast<EGLConfig>(m_eglConfig), pbufferAttributes);
+		EGLSurface surface = eglCreatePbufferSurface(display, static_cast<EGLConfig>(m_eglConfig), pbufferAttributes);
 		if (surface == EGL_NO_SURFACE) {
 			m_eglSurface = nullptr;
 			m_surfaceless = true;

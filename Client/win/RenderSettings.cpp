@@ -236,10 +236,9 @@ CRenderSettings::CRenderSettings()
 	  m_frameRateManagerMode(c_frameRateManagerModeAutomatic), m_minShadingQuality(defaultMinShadingQuality),
 	  m_maxShadingQuality(defaultMaxShadingQuality), m_minMeshDetail(defaultMinMeshDetail),
 	  m_maxMeshDetail(defaultMaxMeshDetail), m_delaySwapBuffer(true), m_fullscreenSize(defaultFullscreenSize()),
-	  m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024),
-	  m_shadowBias(0.0005f), m_shadowDistance(200.0f), m_shadowFrustumFit(true), m_shadowTexelSnap(true),
-	  m_shadowPcfQuality(2), m_shadowBetterBias(true), m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f),
-	  m_shadowCascadeCount(4)
+	  m_shadowTechnique(c_shadowTechniqueShadowMap), m_shadowMapSize(1024), m_shadowBias(0.0005f),
+	  m_shadowDistance(200.0f), m_shadowFrustumFit(true), m_shadowTexelSnap(true), m_shadowPcfQuality(2),
+	  m_shadowBetterBias(true), m_shadowSlopeBias(0.001f), m_shadowNormalBias(0.05f), m_shadowCascadeCount(4)
 {
 	setName("Rendering");
 }

@@ -187,16 +187,16 @@ G3D::ReferenceCountedPointer<Mesh> Mesh::aggregate(
 				unsigned int owned[4] = {0, 0, 0, 0};
 				bool valid = true;
 				for (int k = 0; k < stride && valid; ++k) {
-					const unsigned int src = (unsigned int)source->indexArray[i + k];
-					valid = src < (unsigned int)visibleGeometry.vertexArray.size() &&
-							src < (unsigned int)visibleGeometry.normalArray.size() &&
-							src < (unsigned int)texCoordArray.size();
+					const unsigned int src = (unsigned int) source->indexArray[i + k];
+					valid = src < (unsigned int) visibleGeometry.vertexArray.size() &&
+							src < (unsigned int) visibleGeometry.normalArray.size() &&
+							src < (unsigned int) texCoordArray.size();
 				}
 				if (!valid) {
 					continue;
 				}
 				for (int k = 0; k < stride; ++k) {
-					const unsigned int src = (unsigned int)source->indexArray[i + k];
+					const unsigned int src = (unsigned int) source->indexArray[i + k];
 					const G3D::Vector3 vertex = relative.pointToWorldSpace(visibleGeometry.vertexArray[src]);
 					const G3D::Vector3 normal = relative.rotation * visibleGeometry.normalArray[src];
 					const unsigned int created = allocVertex(vertex, normal, texCoordArray[src], true);

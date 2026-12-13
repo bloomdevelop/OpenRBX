@@ -95,7 +95,14 @@ void RenderScene::setThrottle(float t, float m, bool s, float c)
 		shadows = s;
 
 		lighting = effectSettings.update(
-			shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters, activeRenderer
+			shadingQuality,
+			meshDetail,
+			shadows,
+			cameraDistance,
+			desiredLighting,
+			desiredSkyParameters,
+			skyParameters,
+			activeRenderer
 		);
 	}
 }
@@ -109,7 +116,14 @@ void RenderScene::setLighting(const G3D::ReferenceCountedPointer<G3D::Lighting>&
 {
 	desiredLighting = L;
 	lighting = effectSettings.update(
-		shadingQuality, meshDetail, shadows, cameraDistance, desiredLighting, desiredSkyParameters, skyParameters, activeRenderer
+		shadingQuality,
+		meshDetail,
+		shadows,
+		cameraDistance,
+		desiredLighting,
+		desiredSkyParameters,
+		skyParameters,
+		activeRenderer
 	);
 }
 

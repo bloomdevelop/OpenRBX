@@ -226,15 +226,14 @@ void CRobloxDoc::testTwoPlayers()
 
 void CRobloxDoc::createLocalPlayer()
 {
-	static const char* createLocalPlayerScript =
-		"local players = game:GetService(\"Players\")\n"
-		"local player = players.LocalPlayer\n"
-		"if not player then\n"
-		"    player = players:CreateLocalPlayer(0)\n"
-		"end\n"
-		"if not player.Character then\n"
-		"    player:LoadCharacter()\n"
-		"end\n";
+	static const char* createLocalPlayerScript = "local players = game:GetService(\"Players\")\n"
+												 "local player = players.LocalPlayer\n"
+												 "if not player then\n"
+												 "    player = players:CreateLocalPlayer(0)\n"
+												 "end\n"
+												 "if not player.Character then\n"
+												 "    player:LoadCharacter()\n"
+												 "end\n";
 
 	RBX::DataModel::Lock lock(dataModel());
 	std::vector<RBX::Reflection::Value> arguments;

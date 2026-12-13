@@ -2,8 +2,8 @@
 
 #include "util/object.h"
 
-#include <QListWidget>
 #include <QLineEdit>
+#include <QListWidget>
 
 static const int searchEditId = 1000;
 static const int classListId = 1001;
@@ -50,8 +50,7 @@ void CInsertObjectDialog::filterClasses(const QString& text)
 		}
 	}
 
-	const QList<QListWidgetItem*> matches =
-		m_classList->findItems(selected, Qt::MatchExactly | Qt::MatchCaseSensitive);
+	const QList<QListWidgetItem*> matches = m_classList->findItems(selected, Qt::MatchExactly | Qt::MatchCaseSensitive);
 	if (!matches.isEmpty()) {
 		m_classList->setCurrentItem(matches.first());
 	}

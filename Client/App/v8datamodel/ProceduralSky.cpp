@@ -3,7 +3,6 @@
 #include <G3D/Color3.h>
 #include <GLG3D/Sky.h>
 #include <GLG3D/TextureFormat.h>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -18,13 +17,9 @@ using namespace Reflection;
 
 BoundProp<G3D::Color3, 1> ProceduralSky::prop_SkyTint("SkyTint", "Appearance", &ProceduralSky::skyTint);
 
-BoundProp<G3D::Color3, 1> ProceduralSky::prop_HorizonColor(
-	"HorizonColor", "Appearance", &ProceduralSky::horizonColor
-);
+BoundProp<G3D::Color3, 1> ProceduralSky::prop_HorizonColor("HorizonColor", "Appearance", &ProceduralSky::horizonColor);
 
-BoundProp<G3D::Color3, 1> ProceduralSky::prop_GroundColor(
-	"GroundColor", "Appearance", &ProceduralSky::groundColor
-);
+BoundProp<G3D::Color3, 1> ProceduralSky::prop_GroundColor("GroundColor", "Appearance", &ProceduralSky::groundColor);
 
 BoundProp<float, 1> ProceduralSky::prop_SunSize("SunSize", "Appearance", &ProceduralSky::sunSize);
 
@@ -43,10 +38,10 @@ constexpr float kEarthRadius = 6371.0f;
 constexpr float kAtmosphereTop = 100.0f;
 constexpr float kRayleighScaleHeight = 8.0f;
 constexpr float kAerosolScaleHeight = 1.2f;
-constexpr float kOzoneScaleHeight = 25.0f; // exponential approximation
-constexpr std::array<float, 3> kRayleighBeta = {0.0058f, 0.0135f, 0.0331f}; // 680/550/440 nm
+constexpr float kOzoneScaleHeight = 25.0f;                                   // exponential approximation
+constexpr std::array<float, 3> kRayleighBeta = {0.0058f, 0.0135f, 0.0331f};  // 680/550/440 nm
 constexpr std::array<float, 3> kOzoneBeta = {0.00065f, 0.00181f, 0.000085f}; // Chappuis band
-constexpr float kMieG = 0.76f; // Henyey-Greenstein asymmetry
+constexpr float kMieG = 0.76f;                                               // Henyey-Greenstein asymmetry
 constexpr float kSolarIrradiance = 6.0f; // calibrated so noon zenith lands mid-blue after ACES
 constexpr std::array<float, 3> kMultiScatter = {2.0f, 1.9f, 1.8f}; // spectral multiple-scattering approx
 constexpr std::array<float, 3> kAmbientSpectrum = {0.030f, 0.055f, 0.105f};
@@ -165,8 +160,7 @@ SunTable buildSunTable(float turbidity)
 		const Vec3f point{0.0f, kEarthRadius + height, 0.0f};
 
 		for (int k = 0; k < kSunTableMus; ++k) {
-			const float mu = kSunTableMuMin +
-				(1.0f - kSunTableMuMin) * static_cast<float>(k) / (kSunTableMus - 1);
+			const float mu = kSunTableMuMin + (1.0f - kSunTableMuMin) * static_cast<float>(k) / (kSunTableMus - 1);
 			const Vec3f sunDir{std::sqrt(std::max(0.0f, 1.0f - mu * mu)), mu, 0.0f};
 
 			std::array<float, 3> transmittance = {0.0f, 0.0f, 0.0f};
@@ -178,8 +172,7 @@ SunTable buildSunTable(float turbidity)
 					float odOzone = 0.0f;
 					for (int step = 0; step < kSunSteps; ++step) {
 						const float t0 = path * std::pow(static_cast<float>(step) / kSunSteps, 2.0f);
-						const float t1 =
-							path * std::pow(static_cast<float>(step + 1) / kSunSteps, 2.0f);
+						const float t1 = path * std::pow(static_cast<float>(step + 1) / kSunSteps, 2.0f);
 						const Vec3f sample = point + sunDir * (0.5f * (t0 + t1));
 						const float h = std::max(0.0f, length(sample) - kEarthRadius);
 						const float ds = t1 - t0;
@@ -189,8 +182,7 @@ SunTable buildSunTable(float turbidity)
 					}
 					for (int c = 0; c < 3; ++c) {
 						transmittance[c] =
-							std::exp(-(kRayleighBeta[c] * odRayleigh + betaM * odAerosol +
-									   kOzoneBeta[c] * odOzone));
+							std::exp(-(kRayleighBeta[c] * odRayleigh + betaM * odAerosol + kOzoneBeta[c] * odOzone));
 					}
 				}
 			}
@@ -214,9 +206,7 @@ const SunTable& cachedSunTable(float turbidity)
 	return cache;
 }
 
-std::array<float, 3> sunTransmittance(
-	const SunTable& table, float heightKm, float localMu
-)
+std::array<float, 3> sunTransmittance(const SunTable& table, float heightKm, float localMu)
 {
 	const float h = clampFloat(heightKm, 0.0f, kAtmosphereTop);
 	const float fh = std::sqrt(h / kAtmosphereTop) * (kSunTableHeights - 1);
@@ -313,9 +303,7 @@ std::array<float, 3> sampleAlongPath(
 		for (int c = 0; c < 3; ++c) {
 			const float viewT =
 				std::exp(-(kRayleighBeta[c] * odRayleigh + betaM * odAerosol + kOzoneBeta[c] * odOzone));
-			radiance[c] +=
-				(kRayleighBeta[c] * densR * phaseRayleigh + betaM * densM * phaseMie) * viewT *
-				sunT[c] * ds;
+			radiance[c] += (kRayleighBeta[c] * densR * phaseRayleigh + betaM * densM * phaseMie) * viewT * sunT[c] * ds;
 		}
 	}
 
@@ -337,9 +325,7 @@ std::array<float, 3> sampleAlongPath(
 		const float azimuthFactor = 0.45f + 0.55f * azimuthHalf * azimuthHalf;
 		const float elevationFactor = dir.y >= 0.0f ? 0.35f + 0.65f * std::sqrt(dir.y) : 0.35f;
 		for (int c = 0; c < 3; ++c) {
-			radiance[c] +=
-				kAmbientSpectrum[c] * kSolarIrradiance * 0.35f * scale * azimuthFactor *
-				elevationFactor;
+			radiance[c] += kAmbientSpectrum[c] * kSolarIrradiance * 0.35f * scale * azimuthFactor * elevationFactor;
 		}
 	}
 
@@ -350,11 +336,9 @@ std::array<float, 3> sampleAlongPath(
 		for (int c = 0; c < 3; ++c) {
 			const float viewT =
 				std::exp(-(kRayleighBeta[c] * odRayleigh + betaM * odAerosol + kOzoneBeta[c] * odOzone));
-			const float groundIrradiance =
-				kSolarIrradiance * (muSurface * surfaceSunT[c] + diffuseGroundFactor);
+			const float groundIrradiance = kSolarIrradiance * (muSurface * surfaceSunT[c] + diffuseGroundFactor);
 			const float ambientIrradiance = kAmbientSpectrum[c] * kSolarIrradiance * scale * 2.0f;
-			const float groundRadiance =
-				kGroundAlbedo[c] * (groundIrradiance + ambientIrradiance) / pi * 0.55f;
+			const float groundRadiance = kGroundAlbedo[c] * (groundIrradiance + ambientIrradiance) / pi * 0.55f;
 			groundOut[c] = viewT * groundRadiance;
 			radiance[c] += groundOut[c];
 		}
@@ -397,8 +381,7 @@ std::array<float, 3> sampleAtmosphere(
 	if (dir.y >= 0.0f) {
 		const float topPath = raySphere(origin, dir, kEarthRadius + kAtmosphereTop);
 		return sampleAlongPath(
-			dir, sunDir, table, turbidity, topPath, false, ambientScaleValue, diffuseGroundFactor,
-			groundContribution
+			dir, sunDir, table, turbidity, topPath, false, ambientScaleValue, diffuseGroundFactor, groundContribution
 		);
 	}
 
@@ -407,8 +390,7 @@ std::array<float, 3> sampleAtmosphere(
 	const float groundPath = raySphere(origin, dir, kEarthRadius - 0.01f);
 	std::array<float, 3> groundPart;
 	const std::array<float, 3> groundRadiance = sampleAlongPath(
-		dir, sunDir, table, turbidity, groundPath, true, ambientScaleValue, diffuseGroundFactor,
-		groundPart
+		dir, sunDir, table, turbidity, groundPath, true, ambientScaleValue, diffuseGroundFactor, groundPart
 	);
 
 	constexpr float kHorizonBlend = 0.025f;
@@ -421,8 +403,7 @@ std::array<float, 3> sampleAtmosphere(
 	const float topPath = raySphere(origin, mirrored, kEarthRadius + kAtmosphereTop);
 	std::array<float, 3> unusedGround;
 	const std::array<float, 3> skyRadiance = sampleAlongPath(
-		mirrored, sunDir, table, turbidity, topPath, false, ambientScaleValue, diffuseGroundFactor,
-		unusedGround
+		mirrored, sunDir, table, turbidity, topPath, false, ambientScaleValue, diffuseGroundFactor, unusedGround
 	);
 
 	const float skyWeight = smoothstep01((dir.y + kHorizonBlend) / kHorizonBlend);
@@ -465,9 +446,7 @@ std::array<float, 3> oklabToLinear(const std::array<float, 3>& lab)
 	};
 }
 
-std::array<float, 3> tintAtElevation(
-	const ProceduralSky::TintScales& scales, float dirY
-)
+std::array<float, 3> tintAtElevation(const ProceduralSky::TintScales& scales, float dirY)
 {
 	const float t = std::pow(clampFloat(dirY, 0.0f, 1.0f), 0.6f);
 	const std::array<float, 3> horizonLab = linearToOklab({scales.horizon.r, scales.horizon.g, scales.horizon.b});
@@ -543,8 +522,8 @@ float tintRatio(float value, float legacyDefault)
 ProceduralSky::ProceduralSky()
 	: skyTint(kDefaultSkyTint[0], kDefaultSkyTint[1], kDefaultSkyTint[2]),
 	  horizonColor(kDefaultHorizonColor[0], kDefaultHorizonColor[1], kDefaultHorizonColor[2]),
-	  groundColor(kDefaultGroundColor[0], kDefaultGroundColor[1], kDefaultGroundColor[2]),
-	  sunSize(0.04f), exposure(1.0f), turbidity(2.0f)
+	  groundColor(kDefaultGroundColor[0], kDefaultGroundColor[1], kDefaultGroundColor[2]), sunSize(0.04f),
+	  exposure(1.0f), turbidity(2.0f)
 {
 	setName("ProceduralSky");
 }
@@ -570,9 +549,7 @@ ProceduralSky::TintScales ProceduralSky::tintScales() const
 	return scales;
 }
 
-G3D::Color3 ProceduralSky::sampleDirection(
-	const G3D::Vector3& direction, const G3D::Vector3& sunDirection
-) const
+G3D::Color3 ProceduralSky::sampleDirection(const G3D::Vector3& direction, const G3D::Vector3& sunDirection) const
 {
 	const Vec3f flat{direction.x, direction.y, direction.z};
 	if (!std::isfinite(flat.x) || !std::isfinite(flat.y) || !std::isfinite(flat.z)) {
@@ -598,8 +575,8 @@ G3D::Color3 ProceduralSky::sampleDirection(
 		const std::array<float, 3> groundScale = {scales.ground.r, scales.ground.g, scales.ground.b};
 		for (int c = 0; c < 3; ++c) {
 			tinted[c] = (radiance[c] - groundContribution[c]) *
-				(c == 0 ? scales.horizon.r : (c == 1 ? scales.horizon.g : scales.horizon.b)) +
-				groundContribution[c] * groundScale[c];
+							(c == 0 ? scales.horizon.r : (c == 1 ? scales.horizon.g : scales.horizon.b)) +
+						groundContribution[c] * groundScale[c];
 		}
 	}
 
@@ -694,33 +671,51 @@ bool faceUvFromDir(ProceduralSky::Face face, const G3D::Vector3& d, float& u, fl
 	switch (face) {
 	case ProceduralSky::FACE_FRONT:
 		s = -d.z;
-		if (s <= 1e-6f) { return false; }
-		x = d.x / s; y = d.y / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = d.x / s;
+		y = d.y / s;
 		break;
 	case ProceduralSky::FACE_BACK:
 		s = d.z;
-		if (s <= 1e-6f) { return false; }
-		x = -d.x / s; y = d.y / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = -d.x / s;
+		y = d.y / s;
 		break;
 	case ProceduralSky::FACE_LEFT:
 		s = -d.x;
-		if (s <= 1e-6f) { return false; }
-		x = -d.z / s; y = d.y / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = -d.z / s;
+		y = d.y / s;
 		break;
 	case ProceduralSky::FACE_RIGHT:
 		s = d.x;
-		if (s <= 1e-6f) { return false; }
-		x = d.z / s; y = d.y / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = d.z / s;
+		y = d.y / s;
 		break;
 	case ProceduralSky::FACE_UP:
 		s = d.y;
-		if (s <= 1e-6f) { return false; }
-		x = d.x / s; y = d.z / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = d.x / s;
+		y = d.z / s;
 		break;
 	case ProceduralSky::FACE_DOWN:
 		s = -d.y;
-		if (s <= 1e-6f) { return false; }
-		x = d.x / s; y = -d.z / s;
+		if (s <= 1e-6f) {
+			return false;
+		}
+		x = d.x / s;
+		y = -d.z / s;
 		break;
 	default:
 		return false;
@@ -787,8 +782,7 @@ void blendCubemapSeams(G3D::uint8* out, int faceSize)
 					}
 					const float centerU = (gx + 0.5f) / faceSize;
 					const float centerV = (gy + 0.5f) / faceSize;
-					if (std::abs(centerU - otherU) > 1.0f / faceSize ||
-						std::abs(centerV - otherV) > 1.0f / faceSize) {
+					if (std::abs(centerU - otherU) > 1.0f / faceSize || std::abs(centerV - otherV) > 1.0f / faceSize) {
 						continue;
 					}
 					const G3D::uint8* neighbor = texelAt(source.data(), other, gx, gy);
@@ -848,8 +842,7 @@ void ProceduralSky::renderFaces(G3D::uint8* out, int faceSize, const G3D::Vector
 				const Vec3f dir{direction.x, direction.y, direction.z};
 
 				std::array<float, 3> groundContribution;
-				std::array<float, 3> radiance =
-					sampleAtmosphere(dir, sun, table, turbidityValue, groundContribution);
+				std::array<float, 3> radiance = sampleAtmosphere(dir, sun, table, turbidityValue, groundContribution);
 
 				std::array<float, 3> tinted;
 				if (dir.y >= 0.0f) {
@@ -862,7 +855,7 @@ void ProceduralSky::renderFaces(G3D::uint8* out, int faceSize, const G3D::Vector
 				else {
 					for (int c = 0; c < 3; ++c) {
 						tinted[c] = (radiance[c] - groundContribution[c]) * horizonScale[c] +
-							groundContribution[c] * groundScale[c];
+									groundContribution[c] * groundScale[c];
 					}
 				}
 
@@ -946,8 +939,7 @@ G3D::SkyRef ProceduralSky::getG3DSky(const G3D::Vector3& sunDirection) const
 		G3D::Texture::DIM_CUBE_MAP
 	);
 
-	G3D::SkyRef g3dSky =
-		G3D::Sky::fromCubeMap(nullptr, cubeMap, assetFolder(), drawCelestialBodies, 1.0);
+	G3D::SkyRef g3dSky = G3D::Sky::fromCubeMap(nullptr, cubeMap, assetFolder(), drawCelestialBodies, 1.0);
 
 	if (g3dSky.notNull()) {
 		g3dSky->setNumStars(numStars);
