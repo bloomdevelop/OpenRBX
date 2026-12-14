@@ -426,6 +426,13 @@ extern "C" pfws_status pfws_env_load_place(pfws_environment* env, const char* xm
 		std::istringstream stream(std::string(xml, len));
 		SerializerV2 loader;
 		loader.loadXML(stream, dataModel.get());
+		// DataModel::loadContent forms surface joints after deserializing a
+		// place; places built from stacked bricks rely on that pass to weld
+		// into assemblies. Without it every part stays a loose dynamic body
+		// (RobloxHQ: 8077 bodies instead of ~180 compounds) and falls apart.
+		if (RBX::Workspace* workspace = dataModel->getWorkspace()) {
+			workspace->joinAllHack();
+		}
 		if (!RBX::ServiceProvider::find<RBX::ScriptContext>(dataModel.get())) {
 			dataModel->create<RBX::ScriptContext>();
 		}
