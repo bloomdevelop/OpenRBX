@@ -256,6 +256,7 @@ foreach(option SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SD
 endforeach()
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+add_subdirectory(box3d)
 
 find_package(Perl REQUIRED)
 

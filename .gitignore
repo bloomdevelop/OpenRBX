@@ -4,6 +4,9 @@
 /build*
 *.swp
 *.txt
+# Vendored Box3D build files (the global *.txt rule would hide them).
+!3rdparty/box3d/CMakeLists.txt
+!3rdparty/box3d/src/CMakeLists.txt
 
 *.obj
 *.exp
