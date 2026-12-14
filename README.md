@@ -77,6 +77,8 @@ Once the build completes, the client (`Roblox`) and the RBXGS web service (`WebS
 
 Pressing **Play** in Studio (`Roblox`) spawns the Zig `WebService` next to the executable automatically and runs world physics and all scripts there: Studio serializes the place into a WebService job (`POST /api/jobs/{id}/load`), steps it at 30 Hz (`/step`), and applies the part-transform snapshot (`/snapshot`) locally for rendering. The player character is the exception — it is simulated locally in Studio (no input lag) and streamed to the server each tick; local scripts are disabled during remote play. Set `OPENRBX_LOCAL_PLAY=1` to force the old fully-local Play, or `OPENRBX_WEBSERVICE=/path/to/WebService` to use a specific service binary. If no usable `WebService` is found next to Studio, Play falls back to local simulation.
 
+Box3D physics uses every logical CPU by default. Set `BOX3D_WORKERS=N` to cap each world's worker pool (`0` or unset restores the all-core default; values above Box3D's 32-worker limit are clamped), for example when several server jobs share one host.
+
 #### Development shell (Nix)
 
 On NixOS, or with Nix installed with flakes enabled, `flake.nix` provides a shell with the Linux build dependencies (CMake, Ninja, GCC, Perl, and the X11, OpenGL, GTK, WebKitGTK, and audio development packages):
