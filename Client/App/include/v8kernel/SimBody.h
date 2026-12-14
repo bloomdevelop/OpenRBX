@@ -5,6 +5,7 @@
 #include "util/Quaternion.h"
 
 #include <G3D/Vector3.h>
+#include <set>
 
 namespace RBX {
 
@@ -18,9 +19,16 @@ public:
 	SimBody(Body* body);
 	~SimBody();
 
+	/// Registers this SimBody with the thread-local accumulation registry so
+	/// Box3DPhysics only visits roots that actually accumulated this substep.
+	void markAccumulated();
+	static std::set<SimBody*> snapshotAccumulated();
+	static void eraseAccumulated(const std::set<SimBody*>& simBodies);
+
 	void accumulateForceCofm(const Vector3& value)
 	{
 		updateIfDirty();
+		markAccumulated();
 
 		force += value;
 	}
@@ -30,6 +38,7 @@ public:
 	void accumulateTorque(const Vector3& value)
 	{
 		updateIfDirty();
+		markAccumulated();
 
 		torque += value;
 	}
@@ -39,6 +48,7 @@ public:
 	PV getOwnerPV();
 
 	const PV& getPV() const { return pv; }
+	Body* getBody() const { return body; }
 
 	const Vector3& getForce() const { return force; }
 	const Vector3& getTorque() const { return torque; }
@@ -54,8 +64,12 @@ private:
 
 	void clearAccumulators()
 	{
+		// As in the original kernel, the branch force seen by controllers
+		// includes gravity (constantForceY, refreshed in update()).
+		// Box3DPhysics subtracts that term when distributing the accumulator
+		// to Box3D bodies, which apply gravity themselves.
 		force = Vector3(0.0f, constantForceY, 0.0f);
-		torque = Vector3(0.0f, 0.0f, 0.0f);
+		torque = Vector3::zero();
 	}
 
 	void updateIfDirty()
@@ -86,6 +100,7 @@ inline void SimBody::resetAccumulators()
 inline void SimBody::accumulateForce(const Vector3& _force, const Vector3& worldPos)
 {
 	updateIfDirty();
+	markAccumulated();
 
 	force += _force;
 	torque += (worldPos - pv.position.translation).cross(_force);

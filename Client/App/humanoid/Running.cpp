@@ -48,11 +48,21 @@ void Running::onComputeForce(const float dt)
 
 	const Velocity& velocity = root->getVelocity();
 
+	// Gains were tuned for kernelDt evaluation; clamp so gain x dt cannot
+	// overshoot at the 240 Hz world-step rate.
+	const float turnGain = dt > 0.0f ? std::min(kTurnP, 1.0f / dt) : kTurnP;
+	// Velocity loops (accelX/Y/Z) are pure P: clamp to 1/dt for a deadbeat
+	// pole. The altitude loop is 2nd-order P+D whose semi-implicit stability
+	// limit is kD*dt < 2, so it may use up to 1.5/dt to stay closer to the
+	// old heavily-damped feel than a strict 1/dt clamp.
+	const float moveGain = dt > 0.0f ? std::min(kAltitudeD, 1.0f / dt) : kAltitudeD;
+	const float altitudeGainD = dt > 0.0f ? std::min(kAltitudeD, 1.5f / dt) : kAltitudeD;
+
 	float walkRotationalVelocity = humanoid->getWalkRotationalVelocity();
 	float desiredTorqueY =
 		root->getBranchIBodyV3().y *
 		(walkRotationalVelocity * 4.0f + desiredYRotationalVelocity + floorRotationalVelocity - velocity.rotational.y) *
-		kTurnP;
+		turnGain;
 	desiredTorqueY -= root->getBranchTorque().y;
 	float maxTorqueY = root->getBranchIBodyV3().y * kTurnAccelMax;
 	desiredTorqueY = G3D::clamp(desiredTorqueY, -maxTorqueY, maxTorqueY);
@@ -66,7 +76,7 @@ void Running::onComputeForce(const float dt)
 
 	if (floorPrim && desiredAltitude != 0.0f) {
 		float yAccelDesired = (desiredAltitude - torso->getPV().position.translation.y) * kAltitudeP -
-							  root->getVelocity().linear.y * kAltitudeD;
+							  root->getVelocity().linear.y * altitudeGainD;
 
 		if (yAccelDesired > 0.0f) {
 			float currentAccel = root->getBranchForce().y / root->getBranchMass();
@@ -86,10 +96,10 @@ void Running::onComputeForce(const float dt)
 
 	G3D::Vector3 currentAccel = root->getBranchForce() / root->getBranchMass();
 
-	float accelX = (desiredVelocityInWorldX - currentVelocity.linear.x) * kAltitudeD;
+	float accelX = (desiredVelocityInWorldX - currentVelocity.linear.x) * moveGain;
 	float accelY =
-		desiredVelocity.y > 0.0f ? (desiredVelocity.y - currentVelocity.linear.y) * kAltitudeD : currentAccel.y;
-	float accelZ = (desiredVelocityInWorldZ - currentVelocity.linear.z) * kAltitudeD;
+		desiredVelocity.y > 0.0f ? (desiredVelocity.y - currentVelocity.linear.y) * moveGain : currentAccel.y;
+	float accelZ = (desiredVelocityInWorldZ - currentVelocity.linear.z) * moveGain;
 
 	G3D::Vector3 accel(accelX, accelY, accelZ);
 	G3D::Vector3 deltaAccel =

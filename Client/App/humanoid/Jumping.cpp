@@ -48,7 +48,8 @@ void Jumping::onComputeForce(const float dt)
 
 	Body* root = humanoid->getRootBody();
 
-	float yAccelDesired = root ? (jumpVelocityGrid - root->getVelocity().linear.y) * kJumpP : 0.0f;
+	const float jumpGain = dt > 0.0f ? std::min(kJumpP, 1.0f / dt) : kJumpP;
+	float yAccelDesired = root ? (jumpVelocityGrid - root->getVelocity().linear.y) * jumpGain : 0.0f;
 
 	if (yAccelDesired <= 0.0f) {
 		done = true;

@@ -5,6 +5,7 @@
 #include "v8world/Primitive.h"
 
 #include <G3D/CoordinateFrame.h>
+#include <box3d/id.h>
 
 namespace RBX {
 
@@ -75,6 +76,9 @@ public:
 	void setJointOwner(IJointOwner* value);
 	IJointOwner* getJointOwner() const;
 
+	b3JointId getBoxJoint() const { return boxJoint; }
+	void setBoxJoint(b3JointId id) { boxJoint = id; }
+
 	void setJointCoord(int index, const CoordinateFrame& value);
 
 	const CoordinateFrame& getJointCoord(int index) const { return index == 0 ? jointCoord0 : jointCoord1; }
@@ -94,6 +98,7 @@ private:
 	);
 
 	IJointOwner* jointOwner;
+	b3JointId boxJoint = b3_nullJointId;
 
 protected:
 	static bool canBuildJointLoose(Primitive* prim0, Primitive* prim1, NormalId normalId0, NormalId normalId1);

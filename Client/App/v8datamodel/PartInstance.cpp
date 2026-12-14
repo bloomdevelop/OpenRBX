@@ -315,7 +315,7 @@ void PartInstance::onSurfaceChanged(NormalId surfId)
 
 void PartInstance::setPhysics(const CoordinateFrame& cf, const Velocity& vel)
 {
-	primitive->getBody()->setVelocity(vel);
+	primitive->setVelocity(vel);
 
 	if (cf != primitive->getCoordinateFrame()) {
 		primitive->setCoordinateFrame(cf);
@@ -790,7 +790,7 @@ void PartInstance::setLinearVelocity(const Vector3& set)
 
 	if (vel.linear != set) {
 		vel.linear = set;
-		primitive->getBody()->setVelocity(vel);
+		primitive->setVelocity(vel);
 		raisePropertyChanged(prop_Velocity);
 	}
 }
@@ -801,7 +801,7 @@ void PartInstance::setRotationalVelocity(const Vector3& set)
 
 	if (vel.rotational != set) {
 		vel.rotational = set;
-		primitive->getBody()->setVelocity(vel);
+		primitive->setVelocity(vel);
 		raisePropertyChanged(prop_RotVelocity);
 	}
 }

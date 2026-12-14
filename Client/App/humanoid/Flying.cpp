@@ -36,8 +36,9 @@ void Flying::onComputeForce(const float dt)
 
 	Body* body = humanoid->getRootBody();
 
+	const float turnGain = dt > 0.0f ? std::min(kTurnP, 1.0f / dt) : kTurnP;
 	float desiredTorqueY =
-		body->getBranchIBodyV3().y * (desiredYRotationalVelocity - body->getVelocity().rotational.y) * kTurnP;
+		body->getBranchIBodyV3().y * (desiredYRotationalVelocity - body->getVelocity().rotational.y) * turnGain;
 	desiredTorqueY -= body->getBranchTorque().y;
 
 	float maxTorqueY = kTurnAccelMax * body->getBranchIBodyV3().y;

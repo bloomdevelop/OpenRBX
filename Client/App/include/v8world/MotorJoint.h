@@ -32,6 +32,9 @@ public:
 	float getCurrentAngle() const { return currentAngle; }
 
 	void setCurrentAngle(float value);
+	/// currentAngle expressed in Box3D revolute terms (bodyB about bodyA):
+	/// negated when primitive 0 is the assembly child rather than the parent.
+	float getSignedBoxAngle() const;
 	G3D::CoordinateFrame getMeInOther(Primitive*);
 
 private:

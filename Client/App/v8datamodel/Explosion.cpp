@@ -55,8 +55,11 @@ void Explosion::doBlast(const G3D::Array<Primitive*>& primitives)
 
 				float radius = primitive->getRadius();
 				float area = radius * radius;
-				G3D::Vector3 impulse = normal * blastPressure * area * 0.00021929825f;
-				G3D::Vector3 force = impulse * Constants::kernelStepsPerSec();
+				// Impulse designed for one kernel step of the old kernel;
+				// the force accumulator is now consumed over exactly one
+				// world substep, so rescale to deliver the same impulse.
+				G3D::Vector3 impulse = normal * blastPressure * area * Constants::kernelDt();
+				G3D::Vector3 force = impulse / Constants::worldDt();
 				world->ticklePrimitive(primitive, false);
 				primitive->getBody()->accumulateForce(force, primitive->getCoordinateFrame().translation);
 				primitive->getBody()->accumulateTorque(force * 0.5f * radius);

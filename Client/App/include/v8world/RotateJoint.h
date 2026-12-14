@@ -29,11 +29,22 @@ public:
 
 	static RotateJoint* canBuildJoint(Primitive* p0, Primitive* p1, NormalId nId0, NormalId nId1);
 
+	/// Box3D twist angle captured when the revolute joint was created.
+	/// RotateP channel values are relative to the creation pose (old
+	/// RotateConnector measured rotation from coincident markers), while
+	/// Box3D's angle includes any roll offset between the joint frames.
+	void setBoxInitialAngle(float value) { boxInitialAngle = value; }
+	float getBoxInitialAngle() const { return boxInitialAngle; }
+	void setBoxFrameShift(float value) { boxFrameShift = value; }
+	float getBoxFrameShift() const { return boxFrameShift; }
+
 protected:
 	float getTorqueArmLength();
 	float getChannelValue(int frameCount);
 
 	RotateConnector* rotateConnector;
+	float boxInitialAngle;
+	float boxFrameShift;
 
 private:
 	static RotateJoint* surfaceTypeToJoint(

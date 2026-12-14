@@ -188,6 +188,7 @@ set(OPENRBX_APP_SOURCES
   Client/App/util/RunningAverage.cpp
   Client/App/util/standardout.cpp
   Client/App/v8kernel/Body.cpp
+  Client/App/v8kernel/Box3DKernel.cpp
   Client/App/util/Debug.cpp
   Client/App/v8datamodel/Accoutrement.cpp
   Client/App/v8datamodel/BrickColor.cpp
@@ -212,14 +213,8 @@ set(OPENRBX_APP_SOURCES
   Client/App/v8datamodel/SpawnLocation.cpp
   Client/App/v8datamodel/Tool.cpp
   Client/App/v8datamodel/Workspace.cpp
-  Client/App/v8kernel/Cofm.cpp
-  Client/App/v8kernel/Connector.cpp
   Client/App/v8kernel/Constants.cpp
-  Client/App/v8kernel/Kernel.cpp
-  Client/App/v8kernel/Link.cpp
-  Client/App/v8kernel/Pair.cpp
-  Client/App/v8kernel/Point.cpp
-  Client/App/v8kernel/SimBody.cpp
+  Client/App/v8world/Box3DPhysics.cpp
   Client/App/v8world/Assembly2.cpp
   Client/App/v8world/AssemblyStage2.cpp
   Client/App/v8world/Ball.cpp
@@ -454,6 +449,7 @@ set(OPENRBX_GRAPHICS_SOURCES
 
 set(OPENRBX_ENGINE_INCLUDE_DIRS
   "${PROJECT_SOURCE_DIR}/Client/App/include"
+  "${PROJECT_SOURCE_DIR}/3rdparty/box3d/include"
   "${PROJECT_SOURCE_DIR}/Client/Network/include"
   "${PROJECT_SOURCE_DIR}/Client/RbxViewBase"
   "${PROJECT_SOURCE_DIR}/Client/Rendering/RenderLib/include"
@@ -555,6 +551,7 @@ add_engine_library(app
 
 if (TARGET app)
   target_include_directories(app PRIVATE "${OPENRBX_3RDPARTY}/dr_libs")
+  target_link_libraries(app PUBLIC box3d::box3d)
   target_link_libraries(app PRIVATE OpenAL::OpenAL openmpt stb_vorbis CURL::libcurl OpenSSL::Crypto)
 endif()
 
@@ -639,6 +636,7 @@ target_include_directories(pfws_engine PRIVATE
 )
 
 target_link_libraries(pfws_engine PRIVATE
+  box3d::box3d
   ${OPENRBX_ENGINE_LIBRARIES}
   rbxviewnew
   renderlibnew

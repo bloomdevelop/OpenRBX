@@ -8,6 +8,9 @@
 #include "v8world/SpatialHash.h"
 #include "v8world/World.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace RBX {
 
 HitTestFilter::Result Balancing::filterResult(const Primitive* testMe) const
@@ -66,7 +69,12 @@ void Balancing::onComputeForce(const float dt)
 			G3D::Vector3 angVelRoot = rootPV.position.vectorToObjectSpace(angVelWorld);
 			G3D::Vector3 oldTorqueRoot = rootPV.position.vectorToObjectSpace(oldTorqueWorld);
 
-			G3D::Vector3 desiredTorque = (-kP * root->getBranchIBody()) * tiltRoot;
+			// Attitude PD: the P gain determines righting stiffness (GettingUp
+			// needs its full 5000 to stand the character back up) and is
+			// stable at 240 Hz with its D term; only clamp D so kD*dt <= 1.
+			const float gainP = kP;
+			const float gainD = dt > 0.0f ? std::min(kD, 1.0f / dt) : kD;
+			G3D::Vector3 desiredTorque = (-gainP * root->getBranchIBody()) * tiltRoot;
 			G3D::Vector3 torqueRoot = oldTorqueRoot + desiredTorque;
 
 			G3D::Vector3 branchIBody = Math::toDiagonal(root->getBranchIBody());
@@ -77,7 +85,7 @@ void Balancing::onComputeForce(const float dt)
 				}
 			}
 
-			torqueRoot -= branchIBody * kD * angVelRoot;
+			torqueRoot -= branchIBody * gainD * angVelRoot;
 
 			G3D::Vector3 addedTorque = rootPV.position.vectorToWorldSpace(torqueRoot) - oldTorqueWorld;
 			root->accumulateTorque(addedTorque);

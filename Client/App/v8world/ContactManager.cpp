@@ -1,4 +1,5 @@
 #include "util/HitTestFilter.h"
+#include "v8world/Box3DPhysics.h"
 #include "v8world/Contact.h"
 #include "v8world/SpatialHash.h"
 #include "v8world/World.h"
@@ -18,34 +19,41 @@ void ContactManager::getPrimitivesTouchingExtents(
 	const Extents& extents, const Primitive* ignore, G3D::Array<Primitive*>& found
 )
 {
-	spatialHash->getPrimitivesTouchingExtents(extents, ignore, found);
+	world->getBox3D().getPrimitivesTouchingExtents(extents, ignore, found);
 }
 
 void ContactManager::onReleasePair(Primitive* p0, Primitive* p1)
 {
 	Contact* contact = Primitive::getContact(p0, p1);
 
-	world->destroyContact(contact);
+	if (contact != nullptr) {
+		world->destroyContact(contact);
+	}
 }
 
 void ContactManager::onPrimitiveAdded(Primitive* p)
 {
-	spatialHash->onPrimitiveAdded(p);
+	(void) p;
 }
 
 void ContactManager::onPrimitiveRemoved(Primitive* p)
 {
-	spatialHash->onPrimitiveRemoved(p);
+	// Destroy the part's contacts (as the old SpatialHash removal did):
+	// leaving them alive lets TreeStage::process dereference assemblies of
+	// deleted primitives.
+	Contact* contact;
+	while ((contact = p->getFirstContact()) != nullptr) {
+		world->destroyContact(contact);
+	}
 }
 
 void ContactManager::onPrimitiveExtentsChanged(Primitive* p)
 {
-	spatialHash->onPrimitiveExtentsChanged(p);
+	(void) p;
 }
 
 void ContactManager::stepWorld()
 {
-	spatialHash->onAllPrimitivesMoved();
 }
 
 ContactManager::~ContactManager()
@@ -138,16 +146,14 @@ Primitive* ContactManager::getSlowHit(
 
 bool ContactManager::intersectingOthers(Primitive* check, const std::set<Primitive*>& checkSet, float overlapIgnored)
 {
-	Contact* c = check->getFirstContact();
+	G3D::Array<Primitive*> touching;
+	world->getBox3D().getPrimitivesTouchingExtents(check->getExtentsWorld(), nullptr, touching);
 
-	while (c != nullptr) {
-		Primitive* other = c->otherPrimitive(check);
-
-		if (!checkSet.contains(other) && c->computeIsColliding(overlapIgnored)) {
+	for (int i = 0; i < touching.size(); ++i) {
+		Primitive* other = touching[i];
+		if (other != check && !checkSet.contains(other) && world->getBox3D().isTouching(check, other, overlapIgnored)) {
 			return true;
 		}
-
-		c = check->getNextContact(c);
 	}
 
 	return false;
@@ -164,31 +170,13 @@ Primitive* ContactManager::getFastHit(
 {
 	G3D::Array<Primitive*> primitives;
 
-	Vector3int32 grid = SpatialHash::realToHashGrid(worldRay.origin);
-
 	float length = worldRay.direction.magnitude();
 	float maxDistance = std::min(5000.0f, length);
 
 	G3D::Ray unitRay = worldRay.unit();
 
-	do {
-		primitives.resize(0, false);
-		spatialHash->getPrimitivesInGrid(grid, primitives);
-
-		Primitive* hit =
-			getSlowHit(primitives, unitRay, ignorePrim, filter, hitPointWorld, maxDistance, inside, stopped);
-
-		if (hit != nullptr) {
-			Vector3 gridCenter((float) grid.x, (float) grid.y, (float) grid.z);
-			Extents hashGrid = SpatialHash::hashGridToRealExtents(gridCenter);
-
-			if (hashGrid.fuzzyContains(hitPointWorld, 0.001f)) {
-				return hit;
-			}
-		}
-	} while (spatialHash->getNextGrid(grid, unitRay, maxDistance));
-
-	return nullptr;
+	world->getBox3D().getPrimitivesTouchingRay(worldRay, primitives);
+	return getSlowHit(primitives, unitRay, ignorePrim, filter, hitPointWorld, maxDistance, inside, stopped);
 }
 
 Primitive* ContactManager::getHit(
@@ -288,9 +276,9 @@ Contact* ContactManager::createContact(Primitive* p0, Primitive* p1)
 
 void ContactManager::onNewPair(Primitive* p0, Primitive* p1)
 {
-	Contact* contact = createContact(p0, p1);
-
-	world->insertContact(contact);
+	if (Primitive::getContact(p0, p1) == nullptr) {
+		world->insertContact(createContact(p0, p1));
+	}
 }
 
 void ContactManager::onPrimitiveGeometryTypeChanged(Primitive* p)

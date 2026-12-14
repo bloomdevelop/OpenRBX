@@ -8,6 +8,7 @@
 #include "v8world/Assembly2.h"
 #include "v8world/Ball.h"
 #include "v8world/Block.h"
+#include "v8world/Box3DPhysics.h"
 #include "v8world/Contact.h"
 #include "v8world/Controller.h"
 #include "v8world/Geometry.h"
@@ -197,17 +198,11 @@ void Primitive::setCanSleep(bool _canSleep)
 
 void Primitive::setCanCollide(bool _canCollide)
 {
-	bool wasCollideable = !dragging && canCollide;
-
 	if (canCollide != _canCollide) {
 		canCollide = _canCollide;
 
 		if (world != nullptr) {
-			bool isCollideable = !dragging && canCollide;
-
-			if (wasCollideable != isCollideable) {
-				world->onPrimitiveCanCollideChanged(this);
-			}
+			world->getBox3D().updatePrimitive(this);
 		}
 	}
 }
@@ -249,6 +244,10 @@ Face Primitive::getFaceInObject(NormalId objectFace)
 void Primitive::setVelocity(const Velocity& vel)
 {
 	body->setVelocity(vel);
+
+	if (world != nullptr) {
+		world->getBox3D().syncPrimitiveVelocity(this);
+	}
 }
 
 void Primitive::setSurfaceData(NormalId id, const SurfaceData& newSurfaceData)
@@ -445,25 +444,26 @@ Face Primitive::getFaceInWorld(NormalId objectFace)
 
 void Primitive::setCoordinateFrame(const CoordinateFrame& cFrame)
 {
-	if (cFrame != body->getCoordinateFrame()) {
-		Assembly* assembly = getAssembly();
+	if (cFrame == body->getCoordinateFrame()) {
+		return;
+	}
 
-		if (assembly == nullptr) {
-			body->setCoordinateFrame(cFrame);
-			myOwner->notifyMoved();
+	// A rigid assembly is one compound Box3D body whose origin is the
+	// assembly root part. Writing any member's frame (assembly-root moves
+	// in old semantics, Seat, per-part network writes) derives the compound
+	// transform from this part's offset; Box3DPhysics syncs member PVs.
+	body->setCoordinateFrame(cFrame);
 
-			if (world != nullptr) {
-				world->onPrimitiveExtentsChanged(this);
-			}
-		}
-		else if (assembly->getAssemblyPrimitive() == this) {
-			body->setCoordinateFrame(cFrame);
-			assembly->notifyMoved();
-			world->onAssemblyExtentsChanged(assembly);
+	if (myOwner != nullptr) {
+		myOwner->notifyMoved();
+	}
 
-			if (!anchored) {
-				world->ticklePrimitive(this, false);
-			}
+	if (world != nullptr) {
+		world->getBox3D().syncPrimitiveTransform(this);
+		world->onPrimitiveExtentsChanged(this);
+
+		if (!anchored) {
+			world->ticklePrimitive(this, false);
 		}
 	}
 }
@@ -524,6 +524,7 @@ void Primitive::setGridSize(const Vector3& gridSize)
 
 		if (world != nullptr) {
 			world->onPrimitiveExtentsChanged(this);
+			world->getBox3D().rebuildShape(this);
 		}
 
 		JointK.setDirty();
@@ -533,17 +534,11 @@ void Primitive::setGridSize(const Vector3& gridSize)
 void Primitive::setDragging(bool _dragging)
 {
 	if (dragging != _dragging) {
-		bool wasCollideable = !dragging && canCollide;
-
 		dragging = _dragging;
 		setAnchor(anchored);
 
 		if (world != nullptr) {
-			bool isCollideable = !dragging && canCollide;
-
-			if (isCollideable != wasCollideable) {
-				world->onPrimitiveCanCollideChanged(this);
-			}
+			world->getBox3D().updatePrimitive(this);
 		}
 	}
 }
@@ -557,7 +552,7 @@ void Primitive::setGridCorner(const CoordinateFrame& gridCorner)
 
 void Primitive::setPV(const PV& pv)
 {
-	body->setVelocity(pv.velocity);
+	setVelocity(pv.velocity);
 	setCoordinateFrame(pv.position);
 }
 
@@ -582,6 +577,7 @@ void Primitive::setPrimitiveType(Geometry::GeometryType geometryType)
 
 		if (world != nullptr) {
 			world->onPrimitiveGeometryTypeChanged(this);
+			world->getBox3D().rebuildShape(this);
 		}
 
 		setGridSize(oldSize);
