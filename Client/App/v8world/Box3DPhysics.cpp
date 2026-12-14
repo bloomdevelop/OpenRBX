@@ -21,9 +21,11 @@
 #include <G3D/g3dmath.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -167,9 +169,25 @@ Box3DPhysics::Box3DPhysics(World* world) : world(world)
 	// buzzing.
 	def.restitutionThreshold = 25.0f;
 	def.contactSpeed = 60.0f; // 3 m/s scaled (explicit in case defaults change)
-	// Server jobs may step worlds concurrently; start single-threaded.
-	def.workerCount = 1;
-	workerCount = 1;
+	// Box3D's built-in scheduler solves contacts, joints, and islands across
+	// workers inside one b3World_Step. workerCount includes the calling
+	// thread (Box3D creates workerCount-1 background threads), so the default
+	// uses every logical CPU in the process. BOX3D_WORKERS optionally limits
+	// it: 0 or invalid = auto/all cores, positive = that many workers
+	// (clamped to Box3D's B3_MAX_WORKERS).
+	{
+		const unsigned hardware = std::max(1u, std::thread::hardware_concurrency());
+		unsigned workers = std::min(hardware, static_cast<unsigned>(B3_MAX_WORKERS));
+		if (const char* override = std::getenv("BOX3D_WORKERS")) {
+			char* end = nullptr;
+			const long requested = std::strtol(override, &end, 10);
+			if (end != override && requested > 0) {
+				workers = std::min(static_cast<unsigned>(requested), static_cast<unsigned>(B3_MAX_WORKERS));
+			}
+		}
+		def.workerCount = workers;
+		workerCount = static_cast<int>(workers);
+	}
 	def.enableSleep = true;
 	def.enableContinuous = true;
 	def.frictionCallback = mixFrictionMin;
