@@ -25,6 +25,8 @@
 #include "v8datamodel/PartInstance.h"
 #include "v8datamodel/Workspace.h"
 #include "v8datamodel/factoryregistration.h"
+#include "v8world/Box3DPhysics.h"
+#include "v8world/World.h"
 #include "v8xml/SerializerV2.h"
 
 #include <cstdio>
@@ -565,7 +567,30 @@ extern "C" pfws_status pfws_env_snapshot(pfws_environment* env, char** out_json,
 				parts.push_back(entry);
 			});
 		}
-		nlohmann::json doc = {{"time", environment->dataModel->getSimTime()}, {"parts", parts}};
+		auto* workspaceForPhysics = environment->dataModel->getWorkspace();
+		const b3Counters counters =
+			workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getCounters() : b3Counters{};
+		nlohmann::json physics = {
+			{"bodyCount", counters.bodyCount},
+			{"shapeCount", counters.shapeCount},
+			{"contactCount", counters.contactCount},
+			{"awakeContactCount", counters.awakeContactCount},
+			{"jointCount", counters.jointCount},
+			{"islandCount", counters.islandCount},
+			{"compounds", workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumCompounds() : 0},
+			{"awakeCompounds",
+			 workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumAwakeCompounds() : 0},
+			{"sleepingCompounds",
+			 workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumSleepingCompounds() : 0},
+			{"awakeParts", workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumAwakeParts() : 0},
+			{"sleepingParts",
+			 workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumSleepingParts() : 0},
+			{"staticParts", workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getNumStaticParts() : 0},
+			{"workerCount", workspaceForPhysics ? workspaceForPhysics->getWorld()->getBox3D().getWorkerCount() : 0},
+			{"rbxContacts", workspaceForPhysics ? workspaceForPhysics->getWorld()->getNumContacts() : 0},
+			{"rbxJoints", workspaceForPhysics ? workspaceForPhysics->getWorld()->getNumJoints() : 0}
+		};
+		nlohmann::json doc = {{"time", environment->dataModel->getSimTime()}, {"parts", parts}, {"physics", physics}};
 		*out_json = dup(doc.dump());
 		if (!*out_json) {
 			setError(out_error, "out of memory building snapshot");

@@ -34,6 +34,7 @@
 #include "v8datamodel/Workspace.h"
 #include "v8kernel/Kernel.h"
 #include "v8tree/Service.h"
+#include "v8world/Box3DPhysics.h"
 #include "v8world/Contact.h"
 #include "v8world/World.h"
 #include "v8xml/SerializerV2.h"
@@ -380,6 +381,39 @@ std::string DataModel::evaluate(const std::string& valueName) const
 	}
 	if (valueName == "numContacts") {
 		return StringConverter<int>::convertToString(world->getNumContacts());
+	}
+	if (valueName == "numBoxContacts") {
+		return StringConverter<int>::convertToString(world->getBox3D().getCounters().contactCount);
+	}
+	if (valueName == "numAwakeContacts") {
+		return StringConverter<int>::convertToString(world->getBox3D().getCounters().awakeContactCount);
+	}
+	if (valueName == "numBoxJoints") {
+		return StringConverter<int>::convertToString(world->getBox3D().getCounters().jointCount);
+	}
+	if (valueName == "numCompounds") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumCompounds());
+	}
+	if (valueName == "numAwakeCompounds") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumAwakeCompounds());
+	}
+	if (valueName == "numSleepingCompounds") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumSleepingCompounds());
+	}
+	if (valueName == "numAwakeParts") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumAwakeParts());
+	}
+	if (valueName == "numSleepingParts") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumSleepingParts());
+	}
+	if (valueName == "numStaticParts") {
+		return StringConverter<int>::convertToString(world->getBox3D().getNumStaticParts());
+	}
+	if (valueName == "numPhysicsWorkers") {
+		return StringConverter<int>::convertToString(world->getBox3D().getWorkerCount());
+	}
+	if (valueName == "numIslands") {
+		return StringConverter<int>::convertToString(world->getBox3D().getCounters().islandCount);
 	}
 	if (valueName == "numContactsInCollisionStage") {
 		return StringConverter<int>::convertToString(world->getMetric(IWorldStage::NUM_CONTACTSTAGE_CONTACTS));

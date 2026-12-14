@@ -231,6 +231,17 @@ std::shared_ptr<TopMenuBar> GuiBuilder::buildStatsHud2()
 	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Primitives    : ", "numPrimitives"));
 	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Joints        : ", "numJoints"));
 	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Contacts      : ", "numContacts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("BoxContacts   : ", "numBoxContacts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("AwakeContacts : ", "numAwakeContacts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("BoxJoints     : ", "numBoxJoints"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Compounds     : ", "numCompounds"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("AwakeCmp      : ", "numAwakeCompounds"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("SleepCmp      : ", "numSleepingCompounds"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("AwakeParts    : ", "numAwakeParts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("SleepParts    : ", "numSleepingParts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("StaticParts   : ", "numStaticParts"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("PhysicsWorkers: ", "numPhysicsWorkers"));
+	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Islands       : ", "numIslands"));
 	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("Tree          : ", "maxTreeDepth"));
 	hud->addGuiItem(Creatable<Instance>::create<TextDisplay>("", "----- Contacts ----"));
 	hud->addGuiItem(Creatable<Instance>::create<EquationDisplay>("CtctStageCtcts: ", "numContactsInCollisionStage"));
