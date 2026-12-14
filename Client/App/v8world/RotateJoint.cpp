@@ -12,8 +12,8 @@
 #include "v8world/Tolerance.h"
 #include "v8world/World.h"
 
-#include <box3d/box3d.h>
 #include <algorithm>
+#include <box3d/box3d.h>
 #include <cmath>
 #include <cstddef>
 
