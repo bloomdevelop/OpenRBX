@@ -25,6 +25,7 @@
 #include "v8datamodel/Tool.h"
 #include "v8datamodel/UserController.h"
 #include "v8kernel/Kernel.h"
+#include "v8world/Box3DPhysics.h"
 #include "v8world/SleepStage2.h"
 #include "v8world/World.h"
 #include "v8xml/SerializerV2.h"
@@ -701,6 +702,17 @@ WorkspaceStatsItem::WorkspaceStatsItem(const Workspace* workspace, const World* 
 	worldItem->createChildItem<int>("Primitives", [world] { return world->getNumPrimitives(); });
 	worldItem->createChildItem<int>("Joints", [world] { return world->getNumJoints(); });
 	worldItem->createChildItem<int>("Contacts", [world] { return world->getNumContacts(); });
+	// Rigid assemblies are Box3D compounds; report both compound counts and
+	// member-part counts so the Qt Report pane shows what is actually asleep.
+	worldItem->createChildItem<int>("Compounds", [world] { return world->getBox3D().getNumCompounds(); });
+	worldItem->createChildItem<int>("AwakeCompounds", [world] { return world->getBox3D().getNumAwakeCompounds(); });
+	worldItem->createChildItem<int>("SleepingCompounds", [world] {
+		return world->getBox3D().getNumSleepingCompounds();
+	});
+	worldItem->createChildItem<int>("AwakeParts", [world] { return world->getBox3D().getNumAwakeParts(); });
+	worldItem->createChildItem<int>("SleepingParts", [world] { return world->getBox3D().getNumSleepingParts(); });
+	worldItem->createChildItem<int>("StaticParts", [world] { return world->getBox3D().getNumStaticParts(); });
+	worldItem->createChildItem<int>("PhysicsWorkers", [world] { return world->getBox3D().getWorkerCount(); });
 
 	Stats::Item* contacts = createChildItem("Contacts");
 	contacts->createChildItem<int>("CtctStageCtcts", [world] {
