@@ -12,18 +12,19 @@
 #include "v8world/Tolerance.h"
 #include "v8world/World.h"
 
+#include <box3d/box3d.h>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 
 namespace RBX {
 
-RotateJoint::RotateJoint() : MultiJoint(2), rotateConnector(nullptr)
+RotateJoint::RotateJoint() : MultiJoint(2), rotateConnector(nullptr), boxInitialAngle(0.0f), boxFrameShift(0.0f)
 {
 }
 
 RotateJoint::RotateJoint(Primitive* axlePrim, Primitive* holePrim, const CoordinateFrame& c0, const CoordinateFrame& c1)
-	: MultiJoint(axlePrim, holePrim, c0, c1, 2), rotateConnector(nullptr)
+	: MultiJoint(axlePrim, holePrim, c0, c1, 2), rotateConnector(nullptr), boxInitialAngle(0.0f), boxFrameShift(0.0f)
 {
 }
 
@@ -202,6 +203,16 @@ void RotatePJoint::stepUi(int uiStepId)
 		rotateConnector->getKernelInput().setGoal(value);
 	}
 
+	if (B3_IS_NON_NULL(getBoxJoint())) {
+		// Position channel: absolute spring target (axle is primitive 0),
+		// relative to the twist at joint creation, in current frame terms.
+		float angle = getBoxInitialAngle() + value - getBoxFrameShift();
+		if (!std::isfinite(angle)) {
+			angle = getBoxInitialAngle();
+		}
+		b3RevoluteJoint_SetTargetAngle(getBoxJoint(), std::remainder(angle, 6.283185307179586f));
+	}
+
 	if (value != 0.0f) {
 		World* world = getWorld();
 
@@ -216,6 +227,12 @@ void RotateVJoint::stepUi(int uiStepId)
 
 	if (rotateConnector != nullptr) {
 		rotateConnector->getKernelInput().setDelta(value);
+	}
+
+	if (B3_IS_NON_NULL(getBoxJoint())) {
+		// Velocity channel: KernelInput::setDelta spreads value over one UI
+		// step of kernel steps, i.e. angular velocity = value / uiDt.
+		b3RevoluteJoint_SetMotorSpeed(getBoxJoint(), value / Constants::uiDt());
 	}
 
 	if (value != 0.0f) {

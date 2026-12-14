@@ -4,6 +4,7 @@
 #include "v8datamodel/PartInstance.h"
 #include "v8datamodel/Workspace.h"
 #include "v8kernel/Body.h"
+#include "v8kernel/Constants.h"
 #include "v8kernel/Kernel.h"
 #include "v8kernel/SimBody.h"
 #include "v8world/Primitive.h"
@@ -140,8 +141,11 @@ Vector3 Rocket::turn(Body* body, const Vector3& targetDir)
 
 	Vector3 oldTorqueWorld = root->getBranchTorque();
 
-	const float desiredTorqueX = kTurnP * root->getBranchIBodyV3().x * targetDirBody.y;
-	const float desiredTorqueY = -kTurnP * root->getBranchIBodyV3().y * targetDirBody.x;
+	// Attitude PD: keep P stiffness; clamp D so kTurnD*dt <= 1 at 240 Hz.
+	const float turnGainP = kTurnP;
+	const float turnGainD = std::min(kTurnD, 1.0f / Constants::worldDt());
+	const float desiredTorqueX = turnGainP * root->getBranchIBodyV3().x * targetDirBody.y;
+	const float desiredTorqueY = -turnGainP * root->getBranchIBodyV3().y * targetDirBody.x;
 
 	Vector3 torqueBody = body->getPV().position.vectorToObjectSpace(oldTorqueWorld);
 
@@ -161,8 +165,8 @@ Vector3 Rocket::turn(Body* body, const Vector3& targetDir)
 
 	Vector3 angVelBody = body->getPV().position.vectorToObjectSpace(body->getPV().velocity.rotational);
 
-	torqueBody.x -= kTurnD * (root->getBranchIBodyV3().x * angVelBody.x);
-	torqueBody.y -= kTurnD * (root->getBranchIBodyV3().y * angVelBody.y);
+	torqueBody.x -= turnGainD * (root->getBranchIBodyV3().x * angVelBody.x);
+	torqueBody.y -= turnGainD * (root->getBranchIBodyV3().y * angVelBody.y);
 
 	Vector3 addedTorque = body->getPV().position.vectorToWorldSpace(torqueBody) - oldTorqueWorld;
 
@@ -180,7 +184,9 @@ void BodyGyro::computeOrientation(Body* body)
 
 		Vector3 localZNegAxis = body->getPV().position.vectorToObjectSpace(cframe.lookVector());
 
-		const float desiredTorqueY = -kP * root->getBranchIBodyV3().y * localZNegAxis.x;
+		const float gainP = kP;
+		const float gainD = std::min(kD, 1.0f / Constants::worldDt());
+		const float desiredTorqueY = -gainP * root->getBranchIBodyV3().y * localZNegAxis.x;
 
 		Vector3 torqueBody = body->getPV().position.vectorToObjectSpace(oldTorqueWorld);
 
@@ -193,7 +199,7 @@ void BodyGyro::computeOrientation(Body* body)
 
 		Vector3 angVelBody = body->getPV().position.vectorToObjectSpace(body->getPV().velocity.rotational);
 
-		torqueBody.y -= kD * root->getBranchIBodyV3().y * angVelBody.y;
+		torqueBody.y -= gainD * root->getBranchIBodyV3().y * angVelBody.y;
 
 		Vector3 addedTorque = body->getPV().position.vectorToWorldSpace(torqueBody) - oldTorqueWorld;
 		root->accumulateTorque(addedTorque);
@@ -209,8 +215,10 @@ void BodyGyro::computeBalance(Body* body)
 
 		Vector3 localYAxis = body->getPV().position.vectorToObjectSpace(cframe.upVector());
 
-		const float desiredTorqueX = kP * root->getBranchIBodyV3().x * localYAxis.z;
-		const float desiredTorqueZ = -kP * root->getBranchIBodyV3().z * localYAxis.x;
+		const float gainP = kP;
+		const float gainD = std::min(kD, 1.0f / Constants::worldDt());
+		const float desiredTorqueX = gainP * root->getBranchIBodyV3().x * localYAxis.z;
+		const float desiredTorqueZ = -gainP * root->getBranchIBodyV3().z * localYAxis.x;
 
 		Vector3 torqueBody = body->getPV().position.vectorToObjectSpace(oldTorqueWorld);
 
@@ -230,8 +238,8 @@ void BodyGyro::computeBalance(Body* body)
 
 		Vector3 angVelBody = body->getPV().position.vectorToObjectSpace(body->getPV().velocity.rotational);
 
-		torqueBody.x -= kD * root->getBranchIBodyV3().x * angVelBody.x;
-		torqueBody.z -= kD * root->getBranchIBodyV3().z * angVelBody.z;
+		torqueBody.x -= gainD * root->getBranchIBodyV3().x * angVelBody.x;
+		torqueBody.z -= gainD * root->getBranchIBodyV3().z * angVelBody.z;
 
 		Vector3 addedTorque = body->getPV().position.vectorToWorldSpace(torqueBody) - oldTorqueWorld;
 
@@ -245,7 +253,8 @@ void BodyPosition::computeForce(float dt, bool throttling)
 
 	Vector3 pAccel = (position - body->getPV().position.translation) * kP;
 
-	lastForce = body->getRoot()->getBranchMass() * (pAccel + body->getPV().velocity.linear * -kD);
+	const float gainD = std::min(kD, 1.0f / Constants::worldDt());
+	lastForce = body->getRoot()->getBranchMass() * (pAccel + body->getPV().velocity.linear * -gainD);
 
 	lastForce = lastForce.clamp(-maxForce, maxForce);
 
@@ -256,7 +265,8 @@ void BodyVelocity::computeForce(float dt, bool throttling)
 {
 	Body* body = part->getPrimitive()->getBody();
 
-	Vector3 pAccel = (velocity - body->getPV().velocity.linear) * kP;
+	const float gainP = dt > 0.0f ? std::min(kP, 1.0f / dt) : kP;
+	Vector3 pAccel = (velocity - body->getPV().velocity.linear) * gainP;
 
 	lastForce = pAccel * body->getRoot()->getBranchMass();
 

@@ -16,6 +16,7 @@
 #include <G3D/Ray.h>
 #include <G3D/Vector3.h>
 #include <algorithm>
+#include <box3d/id.h>
 #include <cmath>
 #include <cstddef>
 
@@ -149,6 +150,8 @@ private:
 protected:
 	Geometry* geometry;
 	Body* body;
+	b3ShapeId boxShape = b3_nullShapeId;
+	CoordinateFrame boxOffset; ///< This part's transform in its compound body (identity for the compound root)
 	mutable FrameInterpolator renderInterpolator;
 	IMoving* myOwner;
 	Anchor* anchorObject;
@@ -171,6 +174,11 @@ public:
 
 	Body* getBody() { return body; }
 	const Body* getBody() const { return body; }
+
+	b3ShapeId getBoxShape() const { return boxShape; }
+	void setBoxShape(b3ShapeId id) { boxShape = id; }
+	const CoordinateFrame& getBoxOffset() const { return boxOffset; }
+	void setBoxOffset(const CoordinateFrame& value) { boxOffset = value; }
 	Extents getExtentsLocal() const
 	{
 		const Vector3 corner = geometry->getGridSize() * 0.5f;
@@ -197,6 +205,7 @@ public:
 	const bool getCanSleep() const { return canSleep; }
 	Anchor* getAnchorObject() { return anchorObject; }
 	bool getAnchor() const { return anchorObject != nullptr; }
+	bool isAnchored() const { return anchored; }
 
 	bool getDragging() const { return dragging; }
 	const bool getCanCollide() const { return canCollide; }
@@ -279,7 +288,7 @@ public:
 
 	CoordinateFrame getGridCorner() const;
 	void setGridCorner(const CoordinateFrame& corner);
-	void setPV(const PV&);
+	void setPV(const PV& pv);
 
 	void setCoordinateFrame(const CoordinateFrame& value);
 

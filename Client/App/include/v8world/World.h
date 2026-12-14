@@ -19,6 +19,7 @@ class Contact;
 class ContactManager;
 class Joint;
 class JointStage;
+class Box3DPhysics;
 class Kernel;
 class MotorJoint;
 class Primitive;
@@ -43,6 +44,8 @@ class World : public Notifier<World, AutoJoin>, public Notifier<World, AutoDestr
 {
 public:
 	ContactManager& getContactManager() { return *contactManager; }
+	Box3DPhysics& getBox3D() { return *box3d; }
+	const Box3DPhysics& getBox3D() const { return *box3d; }
 
 	World();
 
@@ -65,6 +68,7 @@ public:
 	void ticklePrimitive(Primitive* p, bool value);
 
 	void onPrimitiveTouched(Primitive* touchP, Primitive* touchOtherP);
+	void onBox3DJointBroken(Joint* joint);
 
 	void computeFallen(G3D::Array<Primitive*>& fallen) const;
 
@@ -115,6 +119,7 @@ public:
 	int getNumPrimitives() const { return primitives.size(); }
 
 	int getNumJoints() const { return numJoints; }
+	void invalidateJointsCache() { jointsCacheDirty = true; }
 
 	int getMetric(IWorldStage::MetricType metricType) const;
 
@@ -152,6 +157,7 @@ private:
 	void doBreakJoints();
 
 	ContactManager* contactManager;
+	std::unique_ptr<Box3DPhysics> box3d;
 	JointStage* jointStage;
 	G3D::Array<Primitive*> touch;
 	G3D::Array<Primitive*> touchOther;
@@ -163,6 +169,8 @@ private:
 	PrimitiveArray primitives;
 
 	std::set<Joint*> breakableJoints;
+	std::vector<Joint*> allJointsCache;
+	bool jointsCacheDirty = true;
 
 	int numJoints;
 	int numContacts;

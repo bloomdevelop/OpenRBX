@@ -2,6 +2,7 @@
 
 #include "util/Face.h"
 #include "util/Math.h"
+#include "v8world/Box3DPhysics.h"
 #include "v8world/Primitive.h"
 #include "v8world/World.h"
 
@@ -19,7 +20,17 @@ bool Joint::joinsFace(Primitive* primitive, NormalId normalId) const
 	return false;
 }
 
-Joint::~Joint() = default;
+Joint::~Joint()
+{
+	// Always unregister: rigid joints have no Box3D joint (boxJoint null)
+	// but may still sit in registries/caches keyed by this pointer.
+	if (World* world = getWorld()) {
+		world->getBox3D().removeJoint(this);
+	}
+	else if (B3_IS_NON_NULL(boxJoint)) {
+		b3DestroyJoint(boxJoint, true);
+	}
+}
 
 void Joint::setJointOwner(IJointOwner* value)
 {
@@ -76,6 +87,18 @@ void Joint::setPrimitive(int i, Primitive* p)
 
 		World* world = getWorld();
 
+		// Nulling/replacing an endpoint must tear down the Box3D joint too,
+		// or the old parts stay attached invisibly.
+		if (B3_IS_NON_NULL(boxJoint)) {
+			if (world != nullptr) {
+				world->getBox3D().removeJoint(this);
+			}
+			else {
+				b3DestroyJoint(boxJoint, true);
+				boxJoint = b3_nullJointId;
+			}
+		}
+
 		if (world != nullptr && getPrimitive(i) != nullptr) {
 			world->onJointPrimitiveNulling(this, getPrimitive(i));
 		}
@@ -84,6 +107,7 @@ void Joint::setPrimitive(int i, Primitive* p)
 
 		if (world != nullptr && p != nullptr) {
 			world->onJointPrimitiveSet(this, p);
+			world->getBox3D().insertJoint(this);
 		}
 	}
 }

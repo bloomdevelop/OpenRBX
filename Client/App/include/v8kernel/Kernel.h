@@ -25,6 +25,7 @@ private:
 	bool inStepCode;
 	KernelData* kernelData;
 	G3D::Array<Connector*> realTimeConnectors;
+	G3D::Array<Connector*> connectors2ndPass;
 	int maxBodies;
 	int maxPoints;
 	int maxConnectors;

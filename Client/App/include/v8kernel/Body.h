@@ -12,6 +12,7 @@
 #include <G3D/CoordinateFrame.h>
 #include <G3D/Matrix3.h>
 #include <G3D/Vector3.h>
+#include <box3d/id.h>
 
 namespace RBX {
 
@@ -113,6 +114,7 @@ public:
 	}
 
 	void setPv(const PV& value);
+	void setPhysicsState(const CoordinateFrame& worldCoord, const Velocity& worldVelocity);
 
 	int getStateIndex() const
 	{
@@ -127,6 +129,9 @@ public:
 	}
 
 	static Body* getWorldBody();
+
+	b3BodyId getBoxBody() const { return boxBody; }
+	void setBoxBody(b3BodyId id) { boxBody = id; }
 
 	static int getNextStateIndex();
 
@@ -183,47 +188,13 @@ private:
 	SimBody* simBody;
 	bool canThrottle;
 	Link* link;
+	b3BodyId boxBody = b3_nullBodyId;
 	CoordinateFrame meInParent;
 	Matrix3 moment;
 	float mass;
 	mutable int stateIndex;
 	mutable PV pv;
 };
-
-inline void Body::accumulateForceAtBranchCofm(const Vector3& force)
-{
-	SimBody* simBody = getRootSimBody();
-
-	if (simBody != nullptr) {
-		simBody->accumulateForceCofm(force);
-	}
-}
-
-inline void Body::accumulateForce(const Vector3& force, const Vector3& worldPos)
-{
-	SimBody* simBody = getRootSimBody();
-
-	if (simBody != nullptr) {
-		simBody->accumulateForce(force, worldPos);
-	}
-}
-
-inline void Body::accumulateTorque(const Vector3& torque)
-{
-	SimBody* simBody = getRootSimBody();
-
-	if (simBody != nullptr) {
-		simBody->accumulateTorque(torque);
-	}
-}
-
-inline void Body::resetAccumulators()
-{
-	SimBody* simBody = getRootSimBody();
-	if (simBody != nullptr) {
-		simBody->resetAccumulators();
-	}
-}
 
 inline Body* Body::calcRoot()
 {

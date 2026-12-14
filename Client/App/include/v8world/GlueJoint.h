@@ -15,10 +15,11 @@ public:
 
 	static GlueJoint* canBuildJoint(Primitive* prim0, Primitive* prim1, NormalId normalId0, NormalId normalId1);
 
+	/// Break force from the glued overlap area (RBX units).
+	float getMaxForce();
+
 private:
 	static bool compatibleSurfaces(Primitive* prim0, Primitive* prim1, NormalId normalId0, NormalId normalId1);
-
-	float getMaxForce();
 
 	void putInKernel(Kernel* _kernel) override;
 
